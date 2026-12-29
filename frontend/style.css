@@ -71,21 +71,25 @@ main.page {
 }
 main.narrow { max-width: 720px; }
 
-/* ---------- text ---------- */
-h1, h2, h3 {
+/* ---------- text ----------
+   The element rules below are opt-out: a page that styles itself completely
+   (currently index.html) puts class="winter-page" on <body> and they no longer
+   apply to it. The :where() wrapper contributes no specificity, so every rule
+   keeps its exact original strength on all the other pages. */
+:where(body:not(.winter-page)) h1, :where(body:not(.winter-page)) h2, :where(body:not(.winter-page)) h3 {
   font-family: Georgia, "Times New Roman", serif;
   color: var(--ink);
   line-height: 1.25;
   font-weight: 700;
 }
-h1 { font-size: 2rem; margin: 0.2rem 0 0.8rem; }
-h2 { font-size: 1.35rem; margin: 2.2rem 0 0.7rem; padding-bottom: 0.4rem; border-bottom: 2px solid var(--line); }
-h3 { font-size: 1.1rem; margin: 1.5rem 0 0.4rem; }
-p { margin: 0.6rem 0; }
-a { color: var(--ink-soft); text-decoration-color: var(--gold); text-underline-offset: 3px; text-decoration-thickness: 2px; }
-a:hover { color: var(--ink); background: rgba(242, 177, 52, 0.25); }
-code { background: #ece8da; padding: 0.1rem 0.4rem; border-radius: 6px; font-size: 0.9em; }
-strong { color: var(--ink); }
+:where(body:not(.winter-page)) h1 { font-size: 2rem; margin: 0.2rem 0 0.8rem; }
+:where(body:not(.winter-page)) h2 { font-size: 1.35rem; margin: 2.2rem 0 0.7rem; padding-bottom: 0.4rem; border-bottom: 2px solid var(--line); }
+:where(body:not(.winter-page)) h3 { font-size: 1.1rem; margin: 1.5rem 0 0.4rem; }
+:where(body:not(.winter-page)) p { margin: 0.6rem 0; }
+:where(body:not(.winter-page)) a { color: var(--ink-soft); text-decoration-color: var(--gold); text-underline-offset: 3px; text-decoration-thickness: 2px; }
+:where(body:not(.winter-page)) a:hover { color: var(--ink); background: rgba(242, 177, 52, 0.25); }
+:where(body:not(.winter-page)) code { background: #ece8da; padding: 0.1rem 0.4rem; border-radius: 6px; font-size: 0.9em; }
+:where(body:not(.winter-page)) strong { color: var(--ink); }
 
 .hint, .note { color: var(--muted); font-size: 0.9rem; }
 .error { color: var(--bad); font-weight: 600; }
