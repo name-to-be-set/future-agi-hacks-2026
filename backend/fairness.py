@@ -8,7 +8,7 @@ import os
 import sqlite3
 
 from backend import audit, scorecard, scoring, voluntary
-from backend.qualities import CANDIDATE_QUALITIES, QUALITIES
+from backend.qualities import NUMERIC_QUALITIES, QUALITIES
 from db.database import insert_row, list_rows
 
 MIN_CANDIDATES = 5          # smaller samples are noise, and could point at one person
@@ -45,7 +45,7 @@ def compute_stats(conn: sqlite3.Connection, role_id: int) -> dict:
               "qualities": [], "overall": None}
     if not result["enough"]:
         return result
-    by_quality: dict[str, list[float]] = {q: [] for q in CANDIDATE_QUALITIES}
+    by_quality: dict[str, list[float]] = {q: [] for q in NUMERIC_QUALITIES}
     finals, entries = [], []
     for candidate in candidates:
         rows = list_rows(conn, "scores", candidate_id=candidate["id"])
@@ -56,7 +56,7 @@ def compute_stats(conn: sqlite3.Connection, role_id: int) -> dict:
         entries.append((candidate["id"], final))
         if final is not None:
             finals.append(final)
-    for quality in CANDIDATE_QUALITIES:
+    for quality in NUMERIC_QUALITIES:
         scores = by_quality[quality]
         entry = {"quality": quality, "name": QUALITIES[quality].split(" (")[0], "n_scored": len(scores), "shown": False}
         if len(scores) >= MIN_CANDIDATES:

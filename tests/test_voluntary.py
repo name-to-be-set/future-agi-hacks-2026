@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from backend import fairness, messages, scoring, voluntary
+from backend.identity import save_identity
 from db.database import get_row, insert_row, list_rows, update_row
 from tests.test_consent import client, conn, token  # noqa: F401
 
@@ -21,7 +22,8 @@ def role(conn, token):
 
 def finished(conn, role, final=4.0, age=None, gender=None, height=None, weight=None, status="scored"):
     """A candidate with a "skill" score (which is also the final score) and optional volunteered details."""
-    cid = insert_row(conn, "candidates", {"role_id": role, "status": status, "display_name": "Asha Rao"})
+    cid = insert_row(conn, "candidates", {"role_id": role, "status": status})
+    save_identity(conn, cid, "Asha Rao")
     insert_row(conn, "scores", {"candidate_id": cid, "quality": "skill", "score": final, "confidence": "high",
                                 "reason": "r", "checker_status": "approved", "evidence_ids": "[]"})
     if any(v is not None for v in (age, gender, height, weight)):

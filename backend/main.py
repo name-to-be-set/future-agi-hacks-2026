@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.demo_mode import prepare_demo_database
@@ -50,22 +50,25 @@ async def unhandled_error(request: Request, error: Exception) -> JSONResponse:
                                   "Please try again in a moment."}, status_code=500)
 
 
-@app.get("/", include_in_schema=False)
-def home() -> RedirectResponse:
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def home(request: Request) -> Response:
     """Send the bare server address to the home page, so the public link does not show "Not Found".
 
     Input: none.
-    Output: a redirect to /app/index.html.
+    Output: a redirect to /app/index.html for GET. A HEAD request (used by uptime monitors) gets a plain 200 with no body,
+    because some monitors treat a redirect as a failure.
     """
+    if request.method == "HEAD":
+        return Response(status_code=200)
     return RedirectResponse("/app/index.html")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health() -> dict:
     """Report that the server is running.
 
     Input: none.
-    Output: {"status": "ok"}, used to check the app started correctly.
+    Output: {"status": "ok"}, used to check the app started correctly. HEAD is allowed too, for uptime monitors.
     """
     return {"status": "ok"}
 

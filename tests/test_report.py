@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend import routes_report, scorecard
 from backend.deps import get_db
+from backend.identity import save_identity
 from backend.main import app
 from db.database import create_role, get_connection, insert_row, list_rows
 from tests.test_scorecard import WEIGHTS, make_plan
@@ -39,9 +40,8 @@ def client(conn):
 
 def add_candidate(conn, role_id, skill=None, name=None, status="scored"):
     """A candidate with one transcript turn, evidence, and (optionally) a skill score."""
-    cid = insert_row(conn, "candidates", {"role_id": role_id, "status": status, "display_name": name,
-                                          "contact": "x@example.com" if name else None,
-                                          "original_text": "Original resume of " + (name or "nobody")})
+    cid = insert_row(conn, "candidates", {"role_id": role_id, "status": status})
+    save_identity(conn, cid, name, "x@example.com" if name else None, "Original resume of " + (name or "nobody"))
     insert_row(conn, "interview_turns", {"candidate_id": cid, "state": "SKILL_TASK", "speaker": "agent",
                                          "text": "Write a caption?", "turn_no": 1})
     insert_row(conn, "interview_turns", {"candidate_id": cid, "state": "SKILL_TASK", "speaker": "candidate",

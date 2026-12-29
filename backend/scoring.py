@@ -1,4 +1,4 @@
-# scoring.py
+﻿# scoring.py
 # Turns the Evidence Ledger into scores: a SCORER call, then a separate CHECKER call that rejects or
 # fixes scores the evidence does not support. Also computes the weighted final score and coverage.
 # It exists so every score is backed by real quotes and "INSUFFICIENT EVIDENCE" is an honest answer.
@@ -13,7 +13,7 @@ from pydantic import BaseModel, field_validator
 from backend import audit, realism, references, scorecard
 from backend.interview import redacted_turns
 from backend.llm import call_llm_json, load_prompt
-from backend.qualities import CANDIDATE_QUALITIES, QUALITIES
+from backend.qualities import CANDIDATE_QUALITIES, NUMERIC_QUALITIES, QUALITIES, SOFT_QUALITIES
 from backend.textutil import quote_in
 from backend.tracing import traced_step
 from db.database import get_row, insert_row, list_rows
@@ -160,8 +160,10 @@ def score_candidate(conn: sqlite3.Connection, candidate_id: int) -> list[dict]:
     plan["language"] = realism.language_for_role(conn, candidate["role_id"])
     evidence = valid_evidence(conn, candidate)
 
+    # Soft qualities (honesty, mindset, calm) are never scored with numbers; see soft_summaries().
+    evidence = {q: rows for q, rows in evidence.items() if q in NUMERIC_QUALITIES}
     results = {q: _insufficient(q, "No evidence was collected for this quality.")
-               for q in CANDIDATE_QUALITIES}
+               for q in NUMERIC_QUALITIES}
     if any(evidence.values()):
         returned = {s.quality: s for s in run_scorer(plan, plan["title"], evidence)}
         scored = []
@@ -191,7 +193,7 @@ def score_candidate(conn: sqlite3.Connection, candidate_id: int) -> list[dict]:
 
     conn.execute("DELETE FROM scores WHERE candidate_id = ?", (candidate_id,))
     saved = []
-    for quality in CANDIDATE_QUALITIES:
+    for quality in NUMERIC_QUALITIES:
         row = results[quality]
         insert_row(conn, "scores", {
             "candidate_id": candidate_id, "quality": quality, "score": row["score"],
@@ -228,25 +230,78 @@ def _apply_checks(scored: list[dict], checks: dict[str, CheckItem]) -> None:
 
 # ---------- final score, coverage, ranking ----------
 
-def summarize(scores: list[dict], weights: dict[str, float]) -> dict:
-    """Weighted final score over qualities that have a score, plus coverage and average confidence.
+def summarize(scores: list[dict], weights: dict[str, float], soft_levels: dict[str, str] | None = None) -> dict:
+    """Weighted final score over numeric qualities that have a score, plus coverage and average confidence.
 
-    Input: score rows (quality, score, confidence) and the scorecard weights (percent).
+    Input: score rows (quality, score, confidence), the scorecard weights (percent), and optionally the
+    evidence level of each soft quality ({"honesty": "partial", ...}, see soft_levels()).
     Output: {"final": 0-5 or None, "final_percent": 0-100 or None, "coverage": 0-1, "confidence": label or None}.
-    Qualities with no score are left out, not counted as 0. "clear_need" is excluded because the employer's
-    approval covers it; the other weights are re-scaled.
+    The final score uses ONLY numeric qualities that have a score. Soft qualities never enter it.
+    Coverage is the share of the scorecard weight that had evidence: a numeric quality with a score, or a soft
+    quality whose level is "sufficient" or "partial". Qualities without evidence are left out, never counted as 0.
+    "clear_need" is excluded because the employer's approval covers it; the other weights are re-scaled.
     """
     used = {q: weights.get(q, 0.0) for q in CANDIDATE_QUALITIES}
     total = sum(used.values())
-    scored = [s for s in scores if s["score"] is not None and used.get(s["quality"], 0) > 0]
-    covered = sum(used[s["quality"]] for s in scored)
-    if not total or not covered:
-        return {"final": None, "final_percent": None, "coverage": 0.0, "confidence": None}
-    final = sum(used[s["quality"]] * s["score"] for s in scored) / covered
-    confidence = sum(used[s["quality"]] * CONFIDENCE_VALUE.get(s["confidence"] or "low", 1) for s in scored) / covered
+    scored = [s for s in scores if s["score"] is not None and s["quality"] in NUMERIC_QUALITIES
+              and used.get(s["quality"], 0) > 0]
+    numeric_weight = sum(used[s["quality"]] for s in scored)
+    soft_weight = sum(used[q] for q, level in (soft_levels or {}).items()
+                      if q in SOFT_QUALITIES and level in ("sufficient", "partial"))
+    coverage = round((numeric_weight + soft_weight) / total, 2) if total else 0.0
+    if not total or not numeric_weight:
+        return {"final": None, "final_percent": None, "coverage": coverage, "confidence": None}
+    final = sum(used[s["quality"]] * s["score"] for s in scored) / numeric_weight
+    confidence = sum(used[s["quality"]] * CONFIDENCE_VALUE.get(s["confidence"] or "low", 1) for s in scored) / numeric_weight
     return {"final": round(final, 2), "final_percent": round(final * 20, 1),
-            "coverage": round(covered / total, 2), "confidence": CONFIDENCE_LABEL[round(confidence)],
+            "coverage": coverage, "confidence": CONFIDENCE_LABEL[round(confidence)],
             "confidence_value": round(confidence, 2)}
+
+
+# ---------- soft qualities: evidence summaries, never numbers ----------
+
+def soft_summary(quality: str, rows: list[dict]) -> dict:
+    """Say how much evidence a soft quality has, in words.
+
+    Input: the quality key and its valid evidence rows (quote, turn_no, strength).
+    Output: {"quality", "name", "level", "reason", "evidence": [{quote, turn_no, strength}]}.
+    level is "sufficient" (two or more quotes, at least one strong), "partial" (some quotes), or
+    "insufficient" (none). There is no number, and "insufficient" is a valid result.
+    """
+    rows = sorted(rows, key=lambda r: r["turn_no"])
+    strong = sum(1 for r in rows if r["strength"] == "strong")
+    if len(rows) >= 2 and strong >= 1:
+        level = "sufficient"
+    elif rows:
+        level = "partial"
+    else:
+        level = "insufficient"
+    if rows:
+        turns = ", ".join(str(n) for n in sorted({r["turn_no"] for r in rows}))
+        reason = f"{len(rows)} quote(s) found, {strong} of them strong, in turn(s) {turns}."
+    else:
+        reason = "No usable quotes were found for this quality. This is not a bad result; ask about it in a follow-up."
+    return {"quality": quality, "name": QUALITIES[quality].split(" (")[0], "level": level, "reason": reason,
+            "evidence": [{"quote": r["quote"], "turn_no": r["turn_no"], "strength": r["strength"]} for r in rows]}
+
+
+def soft_summaries(conn: sqlite3.Connection, candidate_id: int) -> list[dict]:
+    """Evidence summaries of honesty, mindset and calm for one candidate.
+    Only quotes that really appear in the candidate's (redacted) answer count, the same rule as for scores."""
+    candidate = get_row(conn, "candidates", candidate_id)
+    evidence = valid_evidence(conn, candidate)
+    return [soft_summary(q, evidence[q]) for q in SOFT_QUALITIES]
+
+
+def soft_levels(conn: sqlite3.Connection, candidate_id: int) -> dict[str, str]:
+    """Just the levels: {"honesty": "partial", ...}."""
+    return {s["quality"]: s["level"] for s in soft_summaries(conn, candidate_id)}
+
+
+def load_summary(conn: sqlite3.Connection, candidate_id: int, weights: dict) -> tuple[list[dict], dict]:
+    """The candidate's score rows and their summary (final score and coverage, soft qualities included in coverage)."""
+    scores = list_rows(conn, "scores", candidate_id=candidate_id)
+    return scores, summarize(scores, weights, soft_levels(conn, candidate_id))
 
 
 def rank_key(summary: dict) -> tuple:
@@ -254,3 +309,4 @@ def rank_key(summary: dict) -> tuple:
     if summary["final"] is None:
         return (1, 0, 0, 0)
     return (0, -summary["final"], -summary.get("confidence_value", 0), -summary["coverage"])
+

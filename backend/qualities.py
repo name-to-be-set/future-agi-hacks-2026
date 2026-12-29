@@ -20,6 +20,10 @@ QUALITIES = {
 # "Clear need" is satisfied by the employer approving the brief, so a candidate cannot show it.
 # Candidate scoring uses the other eight qualities, and their weights are re-scaled to sum to 100.
 CANDIDATE_QUALITIES = [key for key in QUALITIES if key != "clear_need"]
+# Soft qualities are shown as evidence summaries (sufficient / partial / insufficient), never as 0-5 scores.
+SOFT_QUALITIES = ["honesty", "mindset", "calm"]
+# Qualities that get a numeric 0-5 score. Calibration and the weighted final score use only these.
+NUMERIC_QUALITIES = [key for key in CANDIDATE_QUALITIES if key not in SOFT_QUALITIES]
 
 # Which qualities each interview stage collects evidence for (MASTER_PLAN.txt section 4.3).
 STATE_QUALITIES = {

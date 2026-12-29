@@ -96,7 +96,8 @@ def test_old_database_files_get_the_new_columns(tmp_path):
     raw.close()
     conn = get_connection(old)
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(candidates)")}
-    assert {"session_hash", "progress_json", "started_at", "display_name", "contact"} <= columns
+    assert {"session_hash", "progress_json", "started_at"} <= columns
+    assert not {"display_name", "contact", "original_text"} & columns  # identity moved to its own table
     assert {"evidence_ids", "checker_note"} <= {r["name"] for r in conn.execute("PRAGMA table_info(scores)")}
     get_connection(old)  # opening again must not fail or duplicate columns
 

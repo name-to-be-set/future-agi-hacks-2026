@@ -10,6 +10,7 @@ import sqlite3
 from pathlib import Path
 
 from backend import audit, scorecard
+from backend.identity import get_identity
 from backend.llm import LLMError, call_llm, load_prompt
 from backend.qualities import CANDIDATE_QUALITIES, QUALITIES
 from backend.tracing import traced_step
@@ -158,7 +159,7 @@ def draft_message(conn: sqlite3.Connection, candidate_id: int, kind: str, detail
         raise MessageError("decision_needed", f"Record your '{needed}' decision first, then draft this message.")
 
     strengths, gaps = _strengths_and_gaps(conn, candidate_id)
-    name = (candidate["display_name"] or "").strip() or "there"
+    name = (get_identity(conn, candidate_id)["display_name"] or "").strip() or "there"
     if kind in TEMPLATE_KINDS:
         role_title = scorecard.load_plan(conn, candidate["role_id"])["title"]
         body = render_template(kind, name, role_title, strengths, gaps)

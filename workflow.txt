@@ -26,7 +26,8 @@ backend/textutil.py          normalize, quote_in (word-for-word quote check), cl
 backend/intake.py            Intake logic: file type by first bytes, read picture/PDF/text, weights check, custom attribute check (parse_custom_fields, max 10), clarifying questions
 backend/scorecard.py         Brief + scorecard models, fairness word check (BANNED_TERMS), LLM generation, save/load/approve
 backend/links.py             Interview links: create_link, check_link, consume_use (atomic)
-backend/redaction.py         Blind redaction: redact(), save_candidate_text, get_scoring_text (redacted copy only)
+backend/redaction.py         Blind redaction: redact(), save_candidate_text (original -> candidate_identity, redacted -> candidates), get_scoring_text (redacted copy only)
+backend/identity.py          Identity table access: save_identity, get_identity, known_names. The ONLY code that reads name/contact/original resume
 backend/memory.py            Memory pack: pinned memory, knowledge base, conversation window + summary, build_system_prompt
 backend/audit.py             Append-only audit log: record() (refuses free text), hash_value, prompt_version, list_entries
 backend/review.py            Human review queue: review_reasons, evaluate (after scoring), close_item, threshold (REVIEW_SCORE_THRESHOLD, default 2.5 of 5)
@@ -79,7 +80,7 @@ evals/judge.py               Faithfulness judge (ai-evaluation if importable, el
 evals/run_evals.py           Runs the whole pipeline on the 10 candidates, prints/saves the table
 evals/results/               eval_results.md/json (latest), eval_results_run1/run2 (earlier runs), databases and logs (ignored)
 
-tests/                       945 tests (last full run), all with fake LLM replies (no key needed):
+tests/                       957 tests (last full run), all with fake LLM replies (no key needed):
   test_health 4, test_database 15, test_llm 15, test_intake 47, test_scorecard 34, test_links 21, test_tracing 9,
   test_redaction 28, test_memory 18, test_interview 26, test_consistency 13, test_scoring 35, test_report 22,
   test_messages 22, test_evals 17, test_safety 11, test_pages 26, test_consent 9, test_audit 20, test_review 25, test_message_templates 18, test_verify_github 47, test_channel 18, test_adaptive 32, test_fairness 25, test_voluntary 35, test_documents 33, test_background_check 30, test_calibration 25, test_messy 15, test_realism 56, test_stages 18, test_references 17, test_candidate_qa 30, test_interview_settings 22, test_outcomes 21, test_failure_drills 8, test_abandoned 12, test_skip_and_language 36
@@ -94,7 +95,7 @@ candidate.html  -> GET /report/{role}/{cand}, POST /decision/{cand}, POST /repor
 All employer pages send X-Employer-Token (from localStorage) through common.js. Pages are served at /app/<name>.
 
 4. BACKEND (method, path, input, output, handler)
-GET  /health                              none -> {"status":"ok"}                                  main.py
+GET, HEAD /health                       none -> {"status":"ok"} (HEAD: 200, empty body, for uptime monitors)   main.py
                              also unfinished(role) and close_abandoned(role): finish interviews that candidates left (past the role's time limit, at least one answer) so they can be scored
 templates/feedback.txt        Fixed text of the "what we saw" note for every finisher
                              must-have qualities (realism.must_have_qualities): must_have_missing:<q> / must_have_low:<q> reasons also open an item; they never reject
@@ -113,6 +114,7 @@ backend/outcomes.py            Outcomes comparison: record(candidate, good|mixed
 backend/references.py        Employer reference answers: one strong and one weak example per quality (set/remove/list/by_quality). Redacted. Shown to the scorer as a yardstick only
 backend/routes_calibration.py /calibration: samples add/delete, run, report   [employer token]
 GET  /                                    redirect to /app/index.html (so the bare server address opens the app)   main.py
+HEAD /                                    plain 200, empty body (no redirect, because some uptime monitors count a redirect as down)   main.py
 POST /employer/intake                     multipart form (+ channel "text"|"voice", default text, else 400; + physical_requirement, optional text up to 500 characters) (+ optional custom_fields JSON [{name,value}], saved in conditions_json) + files -> {status:needs_info,questions} or {status:ok,role_id,files}   routes_employer.py / intake.py
 POST /employer/generate/{role_id}         none -> plan {brief, scorecard, approved:false}; 404, 400, 502                  routes_employer.py / scorecard.py
 GET  /employer/brief/{role_id}            -> plan (brief/scorecard null until generated)
@@ -158,8 +160,9 @@ roles(id,title,brief_json,conditions_json,metrics_json,approved,created_at,chann
 role_files(id,role_id,type,path,extracted_text)                                     intake, scorecard, memory
 scorecards(id,role_id,qualities_json,weights_json,question_plan_json)               scorecard, interview, report
 links(token,role_id,expires_at,max_uses,used_count)                                 links, interview
-candidates(id,role_id,redacted_text,original_text,consent,status,session_hash,progress_json,started_at,display_name,contact,consent_version,consent_at,github_url)
+candidates(id,role_id,redacted_text,consent,status,session_hash,progress_json,started_at,consent_version,consent_at,github_url,stage)
                                                                                      interview, redaction, report. status: in_progress, completed, scoring, scored, needs_rescore
+candidate_identity(candidate_id PK,display_name,contact,original_text)             PHASE 2. identity.py is the only reader/writer (interview, redaction write; report page, messages, documents read). Scoring code never touches it. Deleted with the candidate. Old files: _move_identity copies the old columns here, then drops them.
 interview_turns(id,candidate_id,state,speaker,text,turn_no)                         interview (raw text), report, evals
 evidence(id,candidate_id,quality,quote,turn_no,strength)                            interview writes, scoring reads (the Evidence Ledger)
 scores(id,candidate_id,quality,score,confidence,reason,checker_status,evidence_ids,checker_note)   scoring writes, report reads. score NULL = INSUFFICIENT EVIDENCE
@@ -181,6 +184,16 @@ fairness_snapshots(id,role_id,n,stats_json,created_at)
 audit_log(id,role_id,candidate_id,actor,actor_label,action,model,prompt_version,inputs_hash,output_json,created_at)
                                                                                      audit.py writes (scoring, consistency, decision, message approve, both delete paths); GET /report/{role}/audit reads.
                                                                                      NO foreign keys, so deleting a candidate keeps it. Triggers block UPDATE and DELETE. Holds ids, scores, hashes only.
+PHASE 1 ADDITIONS (db/database.py; no code reads or writes these yet, so they are "not connected yet"):
+  candidates.stage        interviewed|in_review|shortlisted|physical_interview|offer|closed, default interviewed (CANDIDATE_STAGES). Old candidate_stages table still used until Phase 7.
+  audit_log.entity_type, entity_id, detail_json      extra columns, table stays append-only (existing audit.py ignores them for now)
+  messages.approved_by, sent_at                      status CHECK is still draft|approved only ("sent" comes in Phase 9)
+  roles.retention_days                               NULL = keep until deleted (used in Phase 9)
+  calibration_runs(id,role_id,results_json,created_at)          not connected yet (Phase 4)
+  interview_slots(id,role_id,start_time,end_time,location,capacity,booked_count)   booked_count <= capacity; not connected yet (Phase 8)
+  interview_bookings(id,slot_id,candidate_id,status booked|cancelled,created_at)   not connected yet (Phase 8)
+  message_templates(id,role_id,type shortlist|not_selected|scheduling|reminder,subject,body)   not connected yet (Phase 9)
+  NOTE: existing calibration_samples is per quality (quality, human_score, agent_score). Your spec shape (label, human_scores_json) is NOT done yet; it will be reworked in Phase 4.
 All child rows are deleted with their candidate or role (ON DELETE CASCADE), except audit_log. Old database files get new columns through _migrate().
 Files: uploads/<role_id>/ (employer files only; candidate photos are never used).
 
@@ -229,6 +242,8 @@ Demo:   set DEMO_MODE=1 (starts from demo/demo.db when no database exists)
 Deploy: render.yaml (see README). Set EMPLOYER_TOKEN before exposing anything.
 
 10. LAST UPDATED
+26 Dec 2026: Phase 2 (identity separation): new candidate_identity table + backend/identity.py; name, contact and original resume moved out of candidates (old files migrate on open). tests/test_identity.py (9 tests, incl. identity never reaches the scorer; checked it fails when the guard is broken). 12 older test files updated to use save_identity.
+26 Dec 2026: Phase 1 (database additions, additive migration only). 954 tests pass (945 before + 9 new in tests/test_schema_additions.py).
 19 Dec 2026: Added frontend/style.css and a common page frame (checked in Edge screenshots). Prompts 0-15 built. 333 tests pass. Three real eval runs (see README and evals/results). One real HTTP end-to-end run.
 Fixed because evals showed it: (1) redaction left a place name after a college name ("Sunrise Polytechnic Institute, Bhagalpur") and
 "Women's College" lost its college match; (2) score reasons mixed in evidence from other qualities, so scoring is now one call per quality
@@ -301,3 +316,5 @@ Roadmap phase 6 (partly done): candidate Q&A (candidate_qa.py, /ask, interview.h
 Roadmap phase 7 (failure drills, outcomes): outcomes.py, outcomes.html, close_abandoned + dashboard button, candidate_outcomes table, drills (test_outcomes 21, test_failure_drills 8, test_abandoned 12, test_skip_and_language 36). 903 tests pass. Found by the drills: interviews that a candidate walked away from stayed in_progress forever and were never scored; now the employer can close and score them. Not verified: pages in a real browser, any real hires (the outcomes report has never seen real data).
 Real messy eval run (after phase 7): 6 interviews, all checks PASS. See the note under phase 3 for the numbers. The faithfulness judge was not run in it.
 Roadmap phase 6 finished: retry rule (candidate''s own failure to answer is recorded, flagged and sent to review; network errors never count) and employer-set interview language. 945 tests pass. Real LLM: Hindi role generated Hindi questions plus the employer''s Hindi twist, and extracted word-for-word Hindi quotes. Known limits: page text, buttons, notices, messages and score reasons stay English; instruction-attempt detection (INJECTION regex) and the redaction of gender or college words are English only, so a Hindi answer is only redacted for emails, phone numbers and the exact name given. Not verified: a full Hindi interview end to end, and the pages in a real browser.
+Uptime monitors: HEAD is now allowed on / (plain 200) and /health (200, empty body); GET / still redirects. Checked against a real uvicorn server (HEAD / 200, HEAD /health 200, POST /health 405). Point UptimeRobot at /health. Not deployed: nothing was committed or pushed.
+

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from backend import messages, scorecard
 from backend.deps import get_db
 from backend.llm import LLMError
+from backend.identity import save_identity
 from backend.main import app
 from db.database import create_role, get_connection, insert_row, list_rows
 from tests.test_scorecard import WEIGHTS, make_plan
@@ -29,7 +30,8 @@ def cid(conn):
     rid = create_role(conn, "Club member", metrics={"weights": WEIGHTS})
     plan = make_plan()
     scorecard.save_plan(conn, rid, plan.brief, scorecard.build_scorecard(plan, scorecard.normalize_weights(WEIGHTS)))
-    candidate = insert_row(conn, "candidates", {"role_id": rid, "display_name": "Asha Rao"})
+    candidate = insert_row(conn, "candidates", {"role_id": rid})
+    save_identity(conn, candidate, "Asha Rao")
     evidence = insert_row(conn, "evidence", {"candidate_id": candidate, "quality": "skill", "turn_no": 2,
                                              "quote": "I posted four times every week", "strength": "strong"})
     insert_row(conn, "scores", {"candidate_id": candidate, "quality": "skill", "score": 4, "confidence": "high",
@@ -71,7 +73,7 @@ def test_thank_you_is_drafted_with_the_name_filled_in_by_code(conn, cid, llm):
 
 
 def test_unknown_name_becomes_there(conn, cid, llm):
-    conn.execute("UPDATE candidates SET display_name = NULL WHERE id = ?", (cid,))
+    conn.execute("UPDATE candidate_identity SET display_name = NULL WHERE candidate_id = ?", (cid,))
     assert messages.draft_message(conn, cid, "thank_you")["body"].startswith("Hello there,")
 
 

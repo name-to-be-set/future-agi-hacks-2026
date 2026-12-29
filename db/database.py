@@ -51,14 +51,21 @@ CREATE TABLE IF NOT EXISTS candidates (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     role_id       INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     redacted_text TEXT,
-    original_text TEXT,
     consent       INTEGER NOT NULL DEFAULT 0,
     status        TEXT NOT NULL DEFAULT 'new',
     session_hash  TEXT,
     progress_json TEXT,
-    started_at    TEXT,
+    started_at    TEXT
+);
+
+-- Who the candidate is, kept apart from everything the scorer reads (blind scoring).
+-- Only employer-facing code (report page, message drafts, document check) reads this table.
+-- Deleted with the candidate.
+CREATE TABLE IF NOT EXISTS candidate_identity (
+    candidate_id  INTEGER PRIMARY KEY REFERENCES candidates(id) ON DELETE CASCADE,
     display_name  TEXT,
-    contact       TEXT
+    contact       TEXT,
+    original_text TEXT
 );
 
 CREATE TABLE IF NOT EXISTS interview_turns (
@@ -240,27 +247,68 @@ CREATE TABLE IF NOT EXISTS reference_answers (
 -- Sample answers the employer scored by hand, to compare with the agent's scorer (backend/calibration.py).
 -- Holds redacted sample text only, no real candidate data. Deleted with the role.
 CREATE TABLE IF NOT EXISTS calibration_samples (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id           INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    label             TEXT NOT NULL,
+    answer_text       TEXT NOT NULL,
+    human_scores_json TEXT NOT NULL,
+    created_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Saved results of one calibration run (human vs agent table). Never read by real-candidate code.
+CREATE TABLE IF NOT EXISTS calibration_runs (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     role_id      INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-    quality      TEXT NOT NULL,
-    answer_text  TEXT NOT NULL,
-    human_score  REAL NOT NULL CHECK (human_score >= 0 AND human_score <= 5),
-    agent_score  REAL CHECK (agent_score IS NULL OR (agent_score >= 0 AND agent_score <= 5)),
-    agent_reason TEXT,
-    scored       INTEGER NOT NULL DEFAULT 0,
+    results_json TEXT NOT NULL,
     created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Physical interview slots the employer publishes. booked_count never goes above capacity (checked in code too).
+CREATE TABLE IF NOT EXISTS interview_slots (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id      INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    start_time   TEXT NOT NULL,
+    end_time     TEXT NOT NULL,
+    location     TEXT,
+    capacity     INTEGER NOT NULL DEFAULT 1 CHECK (capacity >= 1),
+    booked_count INTEGER NOT NULL DEFAULT 0 CHECK (booked_count >= 0 AND booked_count <= capacity)
+);
+
+-- A shortlisted candidate's chosen slot. Deleted with the candidate or the slot.
+CREATE TABLE IF NOT EXISTS interview_bookings (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id      INTEGER NOT NULL REFERENCES interview_slots(id) ON DELETE CASCADE,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+    status       TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'cancelled')),
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Per-role message templates (shortlist, not_selected, scheduling, reminder). Merge fields look like {name}.
+CREATE TABLE IF NOT EXISTS message_templates (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    type    TEXT NOT NULL CHECK (type IN ('shortlist', 'not_selected', 'scheduling', 'reminder')),
+    subject TEXT,
+    body    TEXT NOT NULL
+);
 """
+
+# The six dashboard stages. Only a human moves a candidate between them (enforced in the stage code, Phase 7).
+CANDIDATE_STAGES = ("interviewed", "in_review", "shortlisted", "physical_interview", "offer", "closed")
 
 
 # Columns added after the first version. Old database files get them through _migrate().
 MIGRATIONS = [
     ("candidates", "session_hash", "TEXT"), ("candidates", "progress_json", "TEXT"),
-    ("candidates", "started_at", "TEXT"), ("candidates", "display_name", "TEXT"),
-    ("candidates", "contact", "TEXT"), ("scores", "evidence_ids", "TEXT"),
+    ("candidates", "started_at", "TEXT"), ("scores", "evidence_ids", "TEXT"),
     ("scores", "checker_note", "TEXT"),
     ("candidates", "consent_version", "TEXT"), ("candidates", "consent_at", "TEXT"),
     ("candidates", "github_url", "TEXT"), ("roles", "channel", "TEXT NOT NULL DEFAULT 'text'"), ("roles", "physical_requirement", "TEXT"),
+    # Phase 1 additions (dashboard stage, audit detail, message approval, privacy retention).
+    ("candidates", "stage", "TEXT NOT NULL DEFAULT 'interviewed' CHECK (stage IN " + str(CANDIDATE_STAGES) + ")"),
+    ("audit_log", "entity_type", "TEXT"), ("audit_log", "entity_id", "INTEGER"), ("audit_log", "detail_json", "TEXT"),
+    ("messages", "approved_by", "TEXT"), ("messages", "sent_at", "TEXT"),
+    ("roles", "retention_days", "INTEGER"),  # NULL = keep until the employer deletes the data
 ]
 
 
@@ -278,6 +326,23 @@ def _allow_feedback_messages(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO messages SELECT * FROM messages_old")
     conn.execute("DROP TABLE messages_old")
     conn.commit()
+def _move_identity(conn: sqlite3.Connection) -> None:
+    """Older files kept name, contact and the original resume inside candidates. Copy them into
+    candidate_identity, then drop those columns so identity data lives in one place only."""
+    old = ("display_name", "contact", "original_text")
+    existing = [r["name"] for r in conn.execute("PRAGMA table_info(candidates)")]
+    present = [c for c in old if c in existing]
+    if not present:
+        return
+    # Copy first, drop second: if the copy fails nothing is lost.
+    select = ", ".join(c if c in present else "NULL" for c in old)
+    conn.execute(f"INSERT OR IGNORE INTO candidate_identity (candidate_id, {', '.join(old)}) "
+                 f"SELECT id, {select} FROM candidates")
+    for column in present:
+        conn.execute(f"ALTER TABLE candidates DROP COLUMN {column}")
+    conn.commit()
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns that an older database file does not have yet (CREATE TABLE IF NOT EXISTS skips them)."""
     for table, column, kind in MIGRATIONS:
@@ -285,7 +350,31 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if column not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     conn.commit()
+    _move_identity(conn)
     _allow_feedback_messages(conn)
+
+
+def _retire_old_calibration(conn: sqlite3.Connection) -> None:
+    """Step 1 of the calibration table change: an older file has calibration_samples with one quality per
+    row. Rename it out of the way so the new shape can be created."""
+    columns = [r["name"] for r in conn.execute("PRAGMA table_info(calibration_samples)")]
+    if "quality" in columns:
+        conn.execute("ALTER TABLE calibration_samples RENAME TO calibration_samples_old")
+        conn.commit()
+
+
+def _convert_old_calibration(conn: sqlite3.Connection) -> None:
+    """Step 2: copy each old row into the new shape (label, human_scores_json), then drop the old table."""
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calibration_samples_old'").fetchone()
+    if not exists:
+        return
+    for number, row in enumerate(conn.execute("SELECT * FROM calibration_samples_old ORDER BY id"), start=1):
+        conn.execute(
+            "INSERT INTO calibration_samples (role_id, label, answer_text, human_scores_json, created_at) VALUES (?, ?, ?, ?, ?)",
+            (row["role_id"], f"Sample {number}", row["answer_text"],
+             json.dumps({row["quality"]: row["human_score"]}), row["created_at"]))
+    conn.execute("DROP TABLE calibration_samples_old")
+    conn.commit()
 
 
 def get_connection(db_path=DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -300,7 +389,9 @@ def get_connection(db_path=DEFAULT_DB_PATH) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     # SQLite ignores foreign keys unless this is switched on per connection.
     conn.execute("PRAGMA foreign_keys = ON")
+    _retire_old_calibration(conn)
     conn.executescript(SCHEMA)
+    _convert_old_calibration(conn)
     _migrate(conn)
     return conn
 

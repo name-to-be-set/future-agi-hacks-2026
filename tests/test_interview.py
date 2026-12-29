@@ -13,6 +13,7 @@ from backend.deps import get_db
 from backend.interview import EvidenceItem, ExtractionResult, InterviewError
 from backend.links import create_link
 from backend.llm import LLMError
+from backend.identity import get_identity
 from backend.main import app
 from db.database import create_role, get_connection, get_row, list_rows, update_row
 from tests.test_scorecard import WEIGHTS, make_plan
@@ -107,7 +108,9 @@ def test_bad_or_used_up_links_cannot_start(client, conn, role_id):
 def test_resume_text_is_saved_and_redacted(client, conn, token):
     start(client, token, display_name="Asha Rao", resume_text="Asha Rao\nI studied at Xavier College. Email a@b.com")
     row = list_rows(conn, "candidates")[0]
-    assert "Asha" in row["original_text"] and "Asha" not in row["redacted_text"]
+    who = get_identity(conn, row["id"])
+    assert "Asha" in who["original_text"] and who["display_name"] == "Asha Rao"
+    assert "Asha" not in row["redacted_text"]
     assert "a@b.com" not in row["redacted_text"] and "Xavier" not in row["redacted_text"]
 
 

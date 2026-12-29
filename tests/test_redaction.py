@@ -4,6 +4,7 @@
 
 import pytest
 
+from backend.identity import get_identity, save_identity
 from backend.redaction import get_scoring_text, redact, save_candidate_text
 from db.database import create_role, get_connection, get_row, insert_row
 
@@ -107,7 +108,8 @@ def test_original_and_redacted_are_stored_separately(conn):
     cid = make_candidate(conn)
     save_candidate_text(conn, cid, RESUME)
     row = get_row(conn, "candidates", cid)
-    assert "Priya" in row["original_text"] and "Priya" not in row["redacted_text"]
+    assert "Priya" in get_identity(conn, cid)["original_text"] and "Priya" not in row["redacted_text"]
+    assert "original_text" not in row  # the original is not in the candidates table at all
 
 
 def test_scoring_text_is_the_redacted_copy_only(conn):
@@ -119,7 +121,7 @@ def test_scoring_text_is_the_redacted_copy_only(conn):
 
 def test_scoring_text_never_falls_back_to_original(conn):
     cid = make_candidate(conn)
-    conn.execute("UPDATE candidates SET original_text = ? WHERE id = ?", ("Priya Sharma secret", cid))
+    save_identity(conn, cid, original_text="Priya Sharma secret")
     assert get_scoring_text(conn, cid) == ""
 
 

@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from backend import (adaptive, audit, background_check, consent, documents, memory, realism, scorecard,
+from backend import (adaptive, audit, background_check, consent, documents, identity, memory, realism, scorecard,
                      verify_github, voluntary)
 from backend.links import LinkError, consume_use
 from backend.llm import LLMError, call_llm, call_llm_json, load_prompt
@@ -94,7 +94,7 @@ def _turns(conn: sqlite3.Connection, candidate_id: int) -> list[dict]:
 
 def redacted_turns(conn: sqlite3.Connection, candidate: dict) -> list[dict]:
     """Interview turns with the candidate's words redacted. Only these may be shown to an LLM."""
-    names = [candidate["display_name"]] if candidate["display_name"] else []
+    names = identity.known_names(conn, candidate["id"])
     return [{**t, "text": redact(t["text"], known_names=names, first_line_name=False).text
              if t["speaker"] == "candidate" else t["text"]} for t in _turns(conn, candidate["id"])]
 
@@ -161,8 +161,9 @@ def start_interview(conn: sqlite3.Connection, link: dict, agree: bool, display_n
     candidate_id = insert_row(conn, "candidates", {
         "role_id": link["role_id"], "consent": 1, "status": "in_progress", "session_hash": hash_key(session_key),
         "consent_version": consent.version(github_on, voice_on, docs_on, background_on), "consent_at": now, "started_at": now,
-        "github_url": github_url or None,
-        "display_name": display_name.strip() or None, "contact": contact.strip() or None})
+        "github_url": github_url or None})
+    # Name and contact go to the separate identity table (save_candidate_text adds the original resume there).
+    identity.save_identity(conn, candidate_id, display_name.strip() or None, contact.strip() or None)
     save_candidate_text(conn, candidate_id, resume_text,
                         known_names=[display_name] if display_name.strip() else None)
     first_state = INTERVIEW_STATES[0]
@@ -407,7 +408,7 @@ def handle_answer(conn: sqlite3.Connection, candidate_id: int, answer: str = "",
         _save_progress(conn, candidate_id, progress)  # saved first, so an LLM failure cannot lose it
         turn = {"turn_no": turn_no}
 
-    names = [candidate["display_name"]] if candidate["display_name"] else []
+    names = identity.known_names(conn, candidate_id)
     redacted_answer = redact(answer, known_names=names, first_line_name=False).text
     question = next((t["text"] for t in reversed(turns) if t["speaker"] == "agent"), "")
     try:

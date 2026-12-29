@@ -89,7 +89,7 @@ def report(conn: sqlite3.Connection, role_id: int) -> dict:
         row = next(iter(list_rows(conn, "candidate_outcomes", candidate_id=candidate["id"])), None)
         if row is None:
             continue
-        summary = scoring.summarize(list_rows(conn, "scores", candidate_id=candidate["id"]), weights)
+        _, summary = scoring.load_summary(conn, candidate["id"], weights)
         hires.append({"candidate_id": candidate["id"], "label": f"Candidate #{candidate['id']}",
                       "final_percent": summary["final_percent"], "outcome": row["outcome"]})
     compared = [h for h in hires if h["final_percent"] is not None]

@@ -1,7 +1,8 @@
-<!-- calibration.html
-     Employer page for calibration: add a few sample answers with your own score, run the agent's scorer on them,
-     and see the gap. Open as calibration.html?role=<id>. It exists so you can check the agent's judgement
-     against yours before real candidates are interviewed. It never changes a real candidate's score. -->
+﻿<!-- calibration.html
+     Employer page for calibration: add 3 to 5 anonymous sample answers with your own 0-5 score per quality,
+     run the agent's scorer on them, and see a human-versus-agent table. Open as calibration.html?role=<id>.
+     It exists so you can check the agent's judgement against yours before real candidates are interviewed.
+     It never changes a real candidate's score. -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -16,18 +17,23 @@
 <main class="page wide">
   <h1>Calibration</h1>
   <p id="status" class="note">Loading...</p>
-  <p class="hint">Add 3 to 5 sample answers (past answers or ones you wrote, without names) and give each your own score
-    from 0 to 5. Then run the agent's scorer on them and look at the gap. The scorecard must be generated first.
-    Write the samples for THIS role: the scorer judges them against this role's scorecard, so an answer from another job scores near 0. This compares the agent with you only. It does not show whether your scoring is fair.</p>
+  <p class="hint">Add 3 to 5 sample answers (past answers or ones you wrote, without names). For each one, give your own
+    score from 0 to 5 for the qualities it shows, and leave the others empty. Then run the agent's scorer on the same answers.
+    Write the samples for THIS role: the scorer judges them against this role's scorecard.
+    Honesty, mindset and calmness are not scored with numbers, so they are not part of calibration.
+    This compares the agent with you only. It does not show whether your scoring is fair.</p>
   <div class="card">
     <h3>Add a sample answer</h3>
-    <p><label>Quality
-      <select id="quality"></select></label>
-      <label>Your score (0 to 5, steps of 0.5)
-      <input type="number" id="score" min="0" max="5" step="0.5" value="3"></label></p>
-    <textarea id="answer" rows="4" maxlength="3000" placeholder="Paste the sample answer here"></textarea>
+    <p><label>Label (for example "Strong answer") <input type="text" id="label" maxlength="60"></label></p>
+    <textarea id="answer" rows="4" maxlength="3000" placeholder="Paste the anonymous sample answer here"></textarea>
+    <p class="hint">Your scores (0 to 5, steps of 0.5). Leave a box empty to skip that quality.</p>
+    <div id="score-boxes"></div>
     <p><button id="add">Add sample</button></p>
   </div>
+  <div id="samples"></div>
+  <p><button id="run">Run the agent's scorer on all samples</button></p>
+  <div id="summary"></div>
+  <div id="table"></div>
   <div class="card">
     <h3>Reference answers (optional)</h3>
     <p class="hint">Save one strong and one weak example answer for a quality. The scorer then sees where you set the bar for this job.
@@ -38,21 +44,18 @@
     <p><button id="ref-save">Save reference answer</button></p>
     <div id="references"></div>
   </div>
-  <p><button id="run">Run the agent's scorer on all samples</button></p>
-  <div id="summary"></div>
-  <div id="samples"></div>
 </main>
 <script src="/app/common.js"></script>
 <script>
   const roleId = new URLSearchParams(location.search).get("role");
   const statusBox = document.getElementById("status");
-  const QUALITY_NAMES = { skill: "Skill", experience: "Experience", honesty: "Honesty", mindset: "Mindset",
-    multitasking: "Handles many problems", calm: "Calm under pressure", communication: "Communication",
-    collaboration: "Collaboration" };
+  // Only numeric qualities can be calibrated (honesty, mindset and calm are evidence summaries).
+  const QUALITY_NAMES = { skill: "Skill", experience: "Experience", multitasking: "Handles many problems",
+    communication: "Communication", collaboration: "Collaboration" };
   const VERDICT = {
-    too_few: "Too few compared samples to judge yet.",
+    too_few: "Too few compared scores to judge yet.",
     close: "The agent is close to your scores.",
-    some_gap: "There is a gap between the agent and you. Look at the samples below.",
+    some_gap: "There is a gap between the agent and you. Look at the table below.",
     far: "The agent often disagrees with you. Do not rely on its scores for this role until you know why." };
 
   function setStatus(text, kind) { statusBox.className = kind || "note"; statusBox.textContent = text; }
@@ -62,24 +65,49 @@
     return employerJson(path, options);
   }
   function sign(value) { return value > 0 ? "+" + value : String(value); }
+  // An agent value of null means "insufficient evidence". It is shown as "no score", never as 0.
+  function agentText(value) { return value === null ? "no score" : String(value); }
+  function row(cells, tag) {
+    const tr = document.createElement("tr");
+    cells.forEach(text => tr.appendChild(h(tag || "td", text)));
+    return tr;
+  }
 
   function sampleCard(sample) {
     const box = h("div", null, "card");
-    box.appendChild(h("strong", QUALITY_NAMES[sample.quality] || sample.quality));
-    box.appendChild(h("div", "\"" + sample.answer + "\"", "quote"));
-    let line = "Your score: " + sample.human_score + " / 5. ";
-    if (!sample.scored) line += "Agent: not run yet.";
-    else if (sample.agent_score === null) line += "Agent: not enough evidence (left out of the gap).";
-    else line += "Agent: " + sample.agent_score + " / 5 (gap " + sign(sample.gap) + ").";
-    box.appendChild(h("p", line));
-    if (sample.scored) box.appendChild(h("p", sample.agent_reason, "hint"));
+    box.appendChild(h("strong", sample.label));
+    box.appendChild(h("div", "\"" + sample.answer_text + "\"", "quote"));
+    const scores = Object.entries(sample.human_scores).map(([q, v]) => (QUALITY_NAMES[q] || q) + ": " + v).join(", ");
+    box.appendChild(h("p", "Your scores: " + scores, "hint"));
     const remove = h("button", "Delete");
     remove.onclick = async () => {
-      try { await call("DELETE", `/calibration/item/${sample.id}`); load(); }
+      try { await call("DELETE", `/employer/calibration/${roleId}/samples/${sample.id}`); load(); }
       catch (error) { setStatus(error.message, "error"); }
     };
     box.appendChild(remove);
     return box;
+  }
+
+  function renderResults(data) {
+    const summary = document.getElementById("summary");
+    const table = document.getElementById("table");
+    summary.replaceChildren(); table.replaceChildren();
+    if (!data) return;
+    const box = h("div", null, "card");
+    box.appendChild(h("strong", VERDICT[data.verdict]));
+    if (data.mean_abs_gap !== null) {
+      box.appendChild(h("p", "Compared " + data.n_compared + " scores. Mean absolute gap: " + data.mean_abs_gap +
+        " points. Share within one point: " + Math.round(data.share_within_one * 100) + "%. Agent minus you, on average: " +
+        sign(data.mean_signed_gap) + "."));
+    }
+    if (data.n_no_score) box.appendChild(h("p", data.n_no_score + " score(s) were \"no score\" (insufficient evidence). They are left out of the numbers above."));
+    box.appendChild(h("p", data.note, "hint"));
+    summary.appendChild(box);
+    const grid = document.createElement("table");
+    grid.appendChild(row(["Sample", "Quality", "Your score", "Agent score", "Gap"], "th"));
+    data.rows.forEach(r => grid.appendChild(row([r.label, QUALITY_NAMES[r.quality] || r.quality, r.human,
+      agentText(r.agent), r.gap === null ? "-" : sign(r.gap)])));
+    table.appendChild(grid);
   }
 
   function referenceCard(ref) {
@@ -88,43 +116,35 @@
     box.appendChild(h("div", "\"" + ref.answer + "\"", "quote"));
     const remove = h("button", "Delete");
     remove.onclick = async () => {
-      try { await call("DELETE", `/calibration/${roleId}/reference/${ref.quality}/${ref.level}`); load(); }
+      try { await call("DELETE", `/employer/calibration/${roleId}/reference/${ref.quality}/${ref.level}`); load(); }
       catch (error) { setStatus(error.message, "error"); }
     };
     box.appendChild(remove);
     return box;
   }
 
-  function render(data) {
-    const summary = document.getElementById("summary");
-    summary.replaceChildren();
-    if (data.n_samples) {
-      const box = h("div", null, "card");
-      box.appendChild(h("strong", VERDICT[data.verdict]));
-      if (data.mean_abs_gap !== null) {
-        box.appendChild(h("p", "Compared " + data.n_compared + " of " + data.n_samples + " samples (at least " +
-          data.min_for_verdict + " needed). Average gap: " + data.mean_abs_gap + " points. Agent minus you, on average: " +
-          sign(data.mean_signed_gap) + ". Within half a point: " + data.within_half + "."));
-        Object.entries(data.by_quality).forEach(([q, v]) => box.appendChild(h("p",
-          (QUALITY_NAMES[q] || q) + ": " + v.n + " sample(s), average gap " + v.mean_abs_gap + ", agent minus you " + sign(v.mean_signed_gap), "hint")));
-      }
-      box.appendChild(h("p", data.note, "hint"));
-      summary.appendChild(box);
-    }
-    document.getElementById("samples").replaceChildren(...data.samples.map(sampleCard));
-    document.getElementById("references").replaceChildren(...data.references.map(referenceCard));
-  }
-
   async function load() {
     try {
-      render(await call("GET", `/calibration/${roleId}`));
-      setStatus("Ready.");
+      const samples = await call("GET", `/employer/calibration/${roleId}/samples`);
+      document.getElementById("samples").replaceChildren(...samples.samples.map(sampleCard));
+      document.getElementById("run").disabled = samples.samples.length < samples.min_to_run;
+      document.getElementById("add").disabled = samples.samples.length >= samples.max_samples;
+      renderResults((await call("GET", `/employer/calibration/${roleId}/results`)).results);
+      document.getElementById("references").replaceChildren(...(await call("GET", `/employer/calibration/${roleId}/references`)).references.map(referenceCard));
+      setStatus("Ready. Add " + samples.min_to_run + " to " + samples.max_samples + " samples, then run the comparison.");
     } catch (error) { setStatus(error.message, "error"); }
   }
 
-  const select = document.getElementById("quality");
+  // One number box per quality.
+  const boxes = document.getElementById("score-boxes");
+  const inputs = {};
   Object.entries(QUALITY_NAMES).forEach(([key, name]) => {
-    const option = h("option", name); option.value = key; select.appendChild(option);
+    const input = document.createElement("input");
+    input.type = "number"; input.min = "0"; input.max = "5"; input.step = "0.5";
+    inputs[key] = input;
+    const label = document.createElement("label");
+    label.append(name + " ", input);
+    boxes.appendChild(label);
   });
   const refSelect = document.getElementById("ref-quality");
   Object.entries(QUALITY_NAMES).forEach(([key, name]) => {
@@ -133,27 +153,30 @@
   document.getElementById("ref-save").onclick = async () => {
     const answer = document.getElementById("ref-answer");
     try {
-      await call("PUT", `/calibration/${roleId}/reference`, { quality: refSelect.value,
+      await call("PUT", `/employer/calibration/${roleId}/reference`, { quality: refSelect.value,
         level: document.getElementById("ref-level").value, answer: answer.value });
       answer.value = "";
       load();
     } catch (error) { setStatus(error.message, "error"); }
   };
   document.getElementById("add").onclick = async () => {
-    const answer = document.getElementById("answer");
+    const human_scores = {};
+    Object.entries(inputs).forEach(([key, input]) => { if (input.value !== "") human_scores[key] = Number(input.value); });
     try {
-      await call("POST", `/calibration/${roleId}/samples`, { quality: select.value, answer: answer.value,
-        human_score: Number(document.getElementById("score").value) });
-      answer.value = "";
+      await call("POST", `/employer/calibration/${roleId}/samples`, { label: document.getElementById("label").value,
+        answer_text: document.getElementById("answer").value, human_scores });
+      ["label", "answer"].forEach(id => { document.getElementById(id).value = ""; });
+      Object.values(inputs).forEach(input => { input.value = ""; });
       load();
     } catch (error) { setStatus(error.message, "error"); }
   };
   document.getElementById("run").onclick = async () => {
     setStatus("Scoring the samples. This can take a minute...");
-    try { render(await call("POST", `/calibration/${roleId}/run`)); setStatus("Done."); }
-    catch (error) { await load(); setStatus(error.message, "error"); }
+    try { renderResults(await call("POST", `/employer/calibration/${roleId}/run`)); setStatus("Done."); }
+    catch (error) { setStatus(error.message, "error"); }
   };
   if (!roleId) setStatus("Open as calibration.html?role=<id>.", "error"); else load();
 </script>
 </body>
 </html>
+

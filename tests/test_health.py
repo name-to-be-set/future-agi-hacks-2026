@@ -33,3 +33,23 @@ def test_bare_address_redirects_to_the_home_page():
     response = client.get("/", follow_redirects=False)
     assert response.status_code in (302, 307) and response.headers["location"] == "/app/index.html"
     assert client.get("/").status_code == 200
+
+def test_head_on_health_is_allowed_and_has_no_body():
+    """Uptime monitors send HEAD. It should answer 200 with an empty body, not 405."""
+    response = client.head("/health")
+    assert response.status_code == 200 and response.content == b""
+
+
+def test_head_on_the_bare_address_is_a_plain_200_not_a_redirect():
+    """A monitor checking / with HEAD must see 200 directly. GET still redirects to the home page."""
+    response = client.head("/", follow_redirects=False)
+    assert response.status_code == 200 and response.content == b""
+    assert client.get("/", follow_redirects=False).status_code in (302, 307)
+
+
+def test_other_methods_on_the_bare_address_and_health_are_still_refused():
+    """Only GET and HEAD are allowed on these two paths."""
+    for path in ("/", "/health"):
+        assert client.post(path).status_code == 405
+        assert client.put(path).status_code == 405
+        assert client.delete(path).status_code == 405

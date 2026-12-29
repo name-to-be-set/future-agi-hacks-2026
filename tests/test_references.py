@@ -1,4 +1,4 @@
-# test_references.py
+﻿# test_references.py
 # Tests the employer's strong and weak reference answers: saving, replacing, input checks, the routes, and that the
 # scorer and calibration receive them as a yardstick (and nothing is sent when none are saved).
 # It exists because these examples change the payload every scorer call sees.
@@ -111,22 +111,23 @@ def test_calibration_uses_the_same_references(conn, role_id, monkeypatch):
         seen.append(plan["references"])
         return [ScoreItem(quality="skill", score=3, confidence="low", reason="ok [#1]", evidence_ids=[1])]
     monkeypatch.setattr(calibration, "run_scorer", fake)
-    calibration.add_sample(conn, role_id, "skill", "I fixed it", 3)
-    result = calibration.run_calibration(conn, role_id)
-    assert seen == [{"skill": {"weak": "A weak example"}}]
-    assert result["references"] == [{"quality": "skill", "level": "weak", "answer": "A weak example"}]
+    for label in ("a", "b", "c"):
+        calibration.add_sample(conn, role_id, label, "I fixed it", {"skill": 3})
+    calibration.run_calibration(conn, role_id)
+    assert seen == [{"skill": {"weak": "A weak example"}}] * 3
 
 
 # ---- routes ----
 def test_routes_save_list_and_delete(client, role_id):
     body = {"quality": "skill", "level": "strong", "answer": "I fixed it in an hour."}
-    assert client.put(f"/calibration/{role_id}/reference", json=body).json()["level"] == "strong"
-    assert client.get(f"/calibration/{role_id}").json()["references"][0]["answer"] == "I fixed it in an hour."
-    assert client.delete(f"/calibration/{role_id}/reference/skill/strong").json() == {"deleted": True}
-    assert client.get(f"/calibration/{role_id}").json()["references"] == []
+    assert client.put(f"/employer/calibration/{role_id}/reference", json=body).json()["level"] == "strong"
+    assert client.get(f"/employer/calibration/{role_id}/references").json()["references"][0]["answer"] == "I fixed it in an hour."
+    assert client.delete(f"/employer/calibration/{role_id}/reference/skill/strong").json() == {"deleted": True}
+    assert client.get(f"/employer/calibration/{role_id}/references").json()["references"] == []
 
 
 def test_routes_error_codes(client, role_id):
-    assert client.put(f"/calibration/{role_id}/reference", json={"quality": "skill", "level": "x", "answer": "a"}).status_code == 400
-    assert client.put("/calibration/999/reference", json={"quality": "skill", "level": "weak", "answer": "a"}).status_code == 404
-    assert client.delete(f"/calibration/{role_id}/reference/skill/weak").status_code == 404
+    assert client.put(f"/employer/calibration/{role_id}/reference", json={"quality": "skill", "level": "x", "answer": "a"}).status_code == 400
+    assert client.put("/employer/calibration/999/reference", json={"quality": "skill", "level": "weak", "answer": "a"}).status_code == 404
+    assert client.delete(f"/employer/calibration/{role_id}/reference/skill/weak").status_code == 404
+

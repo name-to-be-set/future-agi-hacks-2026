@@ -11,8 +11,9 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from backend import (audit, background_check, documents, fairness, interview, messages, outcomes, realism, review,
                      scorecard, scoring, stages, verify_github, voluntary)
 from backend.deps import get_db, open_db, require_employer
+from backend.identity import get_identity
 from backend.pipeline import run_for_candidate
-from backend.qualities import CANDIDATE_QUALITIES, QUALITIES
+from backend.qualities import CANDIDATE_QUALITIES, NUMERIC_QUALITIES, QUALITIES
 from db.database import delete_row, get_row, insert_row, list_rows
 
 router = APIRouter(tags=["report"], dependencies=[Depends(require_employer)])
@@ -64,8 +65,7 @@ def _open_review(conn: sqlite3.Connection, candidate_id: int) -> dict | None:
     item = review.open_item(conn, candidate_id)
     return review.parse(item) if item else None
 def _summary(conn: sqlite3.Connection, candidate_id: int, weights: dict) -> tuple[list[dict], dict]:
-    scores = list_rows(conn, "scores", candidate_id=candidate_id)
-    return scores, scoring.summarize(scores, weights)
+    return scoring.load_summary(conn, candidate_id, weights)
 
 
 @router.get("/report/{role_id}")
@@ -167,12 +167,15 @@ def candidate_report(role_id: int, candidate_id: int, conn: sqlite3.Connection =
     """
     plan = _plan_or_404(conn, role_id)
     candidate = _candidate_or_404(conn, role_id, candidate_id)
+    who = get_identity(conn, candidate_id)  # employer-only details, shown after scoring
     weights = plan["scorecard"]["weights"] if plan["scorecard"] else {}
     scores, summary = _summary(conn, candidate_id, weights)
     ledger = {e["id"]: e for e in list_rows(conn, "evidence", candidate_id=candidate_id)}
 
     qualities = []
-    for score in sorted(scores, key=lambda s: CANDIDATE_QUALITIES.index(s["quality"])):
+    # Soft qualities are not shown as numbers (old score rows for them are ignored); see "soft_skills" below.
+    for score in sorted((s for s in scores if s["quality"] in NUMERIC_QUALITIES),
+                        key=lambda s: CANDIDATE_QUALITIES.index(s["quality"])):
         cited = [ledger[i] for i in json.loads(score["evidence_ids"] or "[]") if i in ledger]
         qualities.append({
             "quality": score["quality"], "name": QUALITIES[score["quality"]],
@@ -185,10 +188,14 @@ def candidate_report(role_id: int, candidate_id: int, conn: sqlite3.Connection =
         "candidate_id": candidate_id, "label": f"Candidate #{candidate_id}", "status": candidate["status"],
         **summary, "qualities": qualities,
         "could_not_judge": [q["name"] for q in qualities if q["insufficient"]],
+        # Honesty, mindset and calm: evidence level in words, with quotes and turn numbers. No numbers.
+        "soft_skills": scoring.soft_summaries(conn, candidate_id),
         "flags": _flags(conn, candidate_id),
+        # The same flags under the name the page shows: topics to ask about. A flag is never proof of lying.
+        "ask_about": _flags(conn, candidate_id),
         # Original details are shown only here, after scoring, so scoring stayed blind.
-        "original": {"name": candidate["display_name"], "contact": candidate["contact"],
-                     "resume": candidate["original_text"], "github_url": candidate["github_url"]},
+        "original": {"name": who["display_name"], "contact": who["contact"],
+                     "resume": who["original_text"], "github_url": candidate["github_url"]},
         "transcript": [{"turn_no": t["turn_no"], "speaker": t["speaker"], "state": t["state"], "text": t["text"]}
                        for t in list_rows(conn, "interview_turns", candidate_id=candidate_id)],
         # Only height and weight, and only when the role states a physical requirement. Age band and gender are

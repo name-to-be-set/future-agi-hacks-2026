@@ -8,6 +8,7 @@ import json
 import pytest
 
 from backend import background_check as bc
+from backend.identity import save_identity
 from db.database import get_row, insert_row, list_rows, update_row
 from tests.test_consent import client, conn, token  # noqa: F401
 from tests.test_documents import importers  # noqa: F401
@@ -25,7 +26,8 @@ def on(monkeypatch):
 
 
 def shortlisted(conn, role, decision="shortlist"):
-    cid = insert_row(conn, "candidates", {"role_id": role, "status": "scored", "display_name": "Asha Rao", "contact": "asha@example.com"})
+    cid = insert_row(conn, "candidates", {"role_id": role, "status": "scored"})
+    save_identity(conn, cid, "Asha Rao", "asha@example.com")
     insert_row(conn, "decisions", {"candidate_id": cid, "decision": decision, "by_human": "Ravi"})
     return cid
 
@@ -256,7 +258,9 @@ def test_full_flow_over_http(client, conn, role, token, on):
     assert client.post(f"/interview/{token}/resume", json={"session_key": key}).json()["background_check_waiting"] is False
     assert client.post(f"{base}/refresh").json()["check"]["status"] == "clear"
     assert client.get(base).json()["check"]["status"] == "clear" and "reference" not in client.get(base).text
-    assert "Asha Rao" not in everything_stored(conn).replace('"display_name": null', "")
+    # The only place the name may live is the identity table (the test helper put it there on purpose).
+    stored = "\n".join(line for line in everything_stored(conn).splitlines() if "display_name" not in line)
+    assert "Asha Rao" not in stored
 
 
 def test_candidate_route_errors(client, conn, role, token, on):

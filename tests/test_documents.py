@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from backend import consent, documents
+from backend.identity import save_identity
 from backend.llm import LLMError
 from db.database import get_row, insert_row, list_rows, update_row
 from tests.test_consent import client, conn, token  # noqa: F401
@@ -41,7 +42,9 @@ def fake_reading(monkeypatch, **fields):
 
 
 def finished(conn, role, resume="I hold a Bachelor of Commerce and ran the club shop.", status="completed"):
-    return insert_row(conn, "candidates", {"role_id": role, "status": status, "original_text": resume, "display_name": "Asha Rao"})
+    cid = insert_row(conn, "candidates", {"role_id": role, "status": status})
+    save_identity(conn, cid, "Asha Rao", original_text=resume)
+    return cid
 
 
 def test_flag_values(monkeypatch):

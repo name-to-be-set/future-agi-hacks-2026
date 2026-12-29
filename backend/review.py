@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from backend import audit, realism, scorecard, scoring
+from backend.qualities import SOFT_QUALITIES
 from db.database import get_row, insert_row, list_rows, update_row
 
 DEFAULT_THRESHOLD = 2.5  # out of 5; the final weighted score below this opens a review
@@ -27,7 +28,7 @@ UNANSWERED_REVIEW_FROM = 1  # this many unanswered questions (or more) open a re
 
 
 def review_reasons(scores: list[dict], summary: dict, limit: float, must_haves: list[str] | None = None,
-                   unanswered: int = 0) -> list[str]:
+                   unanswered: int = 0, soft_levels: dict[str, str] | None = None) -> list[str]:
     """Why a candidate needs a person to look, as short identifier-like codes.
     Input: score rows, the summary from scoring.summarize, the final-score limit, and the role's must-have qualities.
     Output: codes such as "low_final", "no_score", "low_confidence:skill", "checker_rejected:calm",
@@ -50,6 +51,11 @@ def review_reasons(scores: list[dict], summary: dict, limit: float, must_haves: 
         reasons.append(f"unanswered:{unanswered}")
     by_quality = {row["quality"]: row for row in scores}
     for quality in must_haves or []:
+        if quality in SOFT_QUALITIES:
+            # A soft must-have has no number: a person is asked to look only when there is no evidence at all.
+            if (soft_levels or {}).get(quality, "insufficient") == "insufficient":
+                reasons.append(f"must_have_missing:{quality}")
+            continue
         row = by_quality.get(quality)
         if row is None or row["score"] is None:
             reasons.append(f"must_have_missing:{quality}")
@@ -73,10 +79,11 @@ def evaluate(conn: sqlite3.Connection, candidate_id: int) -> dict | None:
     candidate = get_row(conn, "candidates", candidate_id)
     plan = scorecard.load_plan(conn, candidate["role_id"])
     weights = plan["scorecard"]["weights"] if plan and plan["scorecard"] else {}
-    scores = list_rows(conn, "scores", candidate_id=candidate_id)
-    reasons = review_reasons(scores, scoring.summarize(scores, weights), threshold(),
+    scores, summary = scoring.load_summary(conn, candidate_id, weights)
+    reasons = review_reasons(scores, summary, threshold(),
                              realism.must_have_qualities(conn, candidate["role_id"]),
-                             len([f for f in list_rows(conn, "flags", candidate_id=candidate_id) if f["type"] == "no_answer"]))
+                             len([f for f in list_rows(conn, "flags", candidate_id=candidate_id) if f["type"] == "no_answer"]),
+                             scoring.soft_levels(conn, candidate_id))
     existing = open_item(conn, candidate_id)
     if existing:
         update_row(conn, "review_items", existing["id"], {"reasons_json": json.dumps(reasons)})

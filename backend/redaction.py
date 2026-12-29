@@ -7,6 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from backend.identity import save_identity
 from db.database import get_row, update_row
 
 # A capitalised word, used to build the name and college patterns below.
@@ -96,8 +97,9 @@ def save_candidate_text(conn: sqlite3.Connection, candidate_id: int, original: s
     if get_row(conn, "candidates", candidate_id) is None:
         raise ValueError("Candidate not found.")
     result = redact(original, known_names, known_colleges)
-    update_row(conn, "candidates", candidate_id,
-               {"original_text": original, "redacted_text": result.text})
+    # The original goes to the separate identity table; only the redacted copy stays with the candidate.
+    save_identity(conn, candidate_id, original_text=original)
+    update_row(conn, "candidates", candidate_id, {"redacted_text": result.text})
     return result
 
 

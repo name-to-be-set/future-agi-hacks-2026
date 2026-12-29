@@ -9,6 +9,7 @@ import pytest
 from backend import consistency, interview, scoring
 from backend.demo import DEMO_PLAN, create_demo_role, planned_questions
 from backend.llm import LLMError
+from backend.identity import save_identity
 from backend.scoring import CheckResult, ScoreItem, ScoreResult
 from db.database import get_connection, get_row, insert_row, list_rows
 from evals import checks, judge, run_evals
@@ -72,7 +73,8 @@ def test_missing_planned_answer_uses_the_default():
 
 def make_scored_candidate(conn, quote="I posted daily", cited=True):
     role_id = create_demo_role(conn)
-    cid = insert_row(conn, "candidates", {"role_id": role_id, "display_name": "Asha Rao", "redacted_text": "resume"})
+    cid = insert_row(conn, "candidates", {"role_id": role_id, "redacted_text": "resume"})
+    save_identity(conn, cid, "Asha Rao")
     insert_row(conn, "interview_turns", {"candidate_id": cid, "state": "SKILL_TASK", "speaker": "candidate",
                                          "text": "I posted daily on the page", "turn_no": 1})
     evidence = insert_row(conn, "evidence", {"candidate_id": cid, "quality": "skill", "turn_no": 1,

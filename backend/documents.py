@@ -10,6 +10,7 @@ import sqlite3
 
 from pydantic import BaseModel
 
+from backend.identity import get_identity
 from backend.intake import IntakeError, detect_file_type
 from backend.llm import LLMError, call_llm_json, load_prompt
 from backend.textutil import normalize
@@ -102,7 +103,7 @@ def add_document(conn: sqlite3.Connection, candidate_id: int, filename: str, dat
         raise DocumentError("Please upload a picture (PNG, JPG, GIF or WEBP) of the document.")
     reading = read_document(data, mime)
     # The employer's original resume is compared in code only; it never goes to the model.
-    match = match_resume(reading["credential"], candidate["original_text"] or "") if reading["readable"] else "unclear"
+    match = match_resume(reading["credential"], get_identity(conn, candidate_id)["original_text"] or "") if reading["readable"] else "unclear"
     row_id = insert_row(conn, "documents", {
         "candidate_id": candidate_id, "doc_type": reading["doc_type"], "credential": reading["credential"],
         "issuer": reading["issuer"], "year": reading["year"], "readable": int(reading["readable"]), "claim_match": match})

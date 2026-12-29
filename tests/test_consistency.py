@@ -8,6 +8,7 @@ import pytest
 
 from backend import consistency
 from backend.consistency import ConsistencyResult, FlagItem
+from backend.identity import save_identity
 from backend.llm import LLMError
 from db.database import create_role, get_connection, insert_row, list_rows
 from backend.redaction import save_candidate_text
@@ -25,7 +26,8 @@ def conn():
 
 @pytest.fixture
 def candidate_id(conn):
-    cid = insert_row(conn, "candidates", {"role_id": create_role(conn, "Intern"), "display_name": "Asha Rao"})
+    cid = insert_row(conn, "candidates", {"role_id": create_role(conn, "Intern")})
+    save_identity(conn, cid, "Asha Rao")
     save_candidate_text(conn, cid, RESUME + " Contact asha@example.com")
     insert_row(conn, "interview_turns", {"candidate_id": cid, "state": "BACKGROUND", "speaker": "agent",
                                          "text": "Tell me about your experience.", "turn_no": 1})

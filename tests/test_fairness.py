@@ -7,13 +7,15 @@ import json
 import pytest
 
 from backend import fairness
+from backend.identity import save_identity
 from db.database import insert_row, list_rows
 from tests.test_report import client, conn, role_id  # noqa: F401
 
 
 def add(conn, role_id, scores, status="scored", name=None):
     """A candidate with the given {quality: score or None} rows."""
-    cid = insert_row(conn, "candidates", {"role_id": role_id, "status": status, "display_name": name})
+    cid = insert_row(conn, "candidates", {"role_id": role_id, "status": status})
+    save_identity(conn, cid, name)
     for quality, score in scores.items():
         insert_row(conn, "scores", {"candidate_id": cid, "quality": quality, "score": score,
                                     "confidence": "high" if score is not None else None,
