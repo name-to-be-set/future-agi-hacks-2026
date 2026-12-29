@@ -1,4 +1,4 @@
-# test_pages.py
+﻿# test_pages.py
 # Checks that every front end page is served and calls only API routes that exist.
 # It exists because the HTML/JS is not covered by other tests, and a typo in a route would only
 # show up in the browser.
@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
-PAGES = ["index.html", "intake.html", "brief.html", "interview.html", "dashboard.html", "candidate.html", "audit.html", "reviews.html", "policy.html", "fairness.html", "calibration.html", "outcomes.html", "common.js"]
+PAGES = ["index.html", "intake.html", "brief.html", "interview.html", "dashboard.html", "candidate.html", "audit.html", "reviews.html", "policy.html", "fairness.html", "calibration.html", "outcomes.html", "candidate_status.html", "slots.html", "roles.html", "common.js"]
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -30,7 +30,7 @@ def route_paths() -> list[re.Pattern]:
 @pytest.mark.parametrize("name", [p for p in PAGES if p.endswith(".html")])
 def test_pages_call_only_existing_api_routes(name):
     source = (FRONTEND / name).read_text(encoding="utf-8")
-    calls = set(re.findall(r"[`\"'](/(?:employer|interview|report|decision|message|calibration)/[^`\"'?]*)", source))
+    calls = set(re.findall(r"[`\"'](/(?:employer|interview|report|decision|message|calibration|candidate)/[^`\"'?]*)", source))
     patterns = route_paths()
     for call in calls:
         if call.endswith("/${path}"):
@@ -80,3 +80,6 @@ def test_intake_page_quality_keys_match_the_backend():
     block = source.split("const QUALITIES = {", 1)[1].split("};", 1)[0]
     keys = re.findall(r"(\w+):\s*\"", block)
     assert sorted(keys) == sorted(CANDIDATE_QUALITIES)
+
+
+

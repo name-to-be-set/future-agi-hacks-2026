@@ -3,12 +3,13 @@
 # It exists so the notice text lives in one place and every consent can be tied to the exact text the candidate saw.
 
 # Change this string whenever NOTICE_POINTS changes, so stored consents show which text was agreed to.
-CONSENT_VERSION = "2026-01-v2"
+CONSENT_VERSION = "2026-01-v3"
 
-# How long data is kept. The app has no automatic deletion today, so the notice says exactly that.
-# If an automatic retention rule is added later, change this sentence and bump CONSENT_VERSION.
+# How long data is kept. Nothing is deleted automatically: the employer may set a retention period for the role
+# and then runs a clean-up themselves (backend/privacy.py). If this sentence changes, bump CONSENT_VERSION.
 RETENTION_TEXT = ("Your data is kept until you delete it or the employer deletes it. "
-                  "The app does not delete it automatically.")
+                  "The employer may set a retention period (a number of days) for this role and then delete the data "
+                  "older than that. The app never deletes anything on its own.")
 
 # Each point is (heading, text). The page shows them as a list under an "AI" badge.
 NOTICE_POINTS = [

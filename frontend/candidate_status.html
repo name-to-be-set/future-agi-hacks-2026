@@ -1,0 +1,117 @@
+<!-- candidate_status.html
+     Candidate page opened from the link on the "Submitted" screen: candidate_status.html?token=<status token>.
+     It shows the confirmation, estimated review time, what happens next, a status timeline, a button to ask for
+     a human review or an accommodation, and (after a person has decided) the candidate's own evidence summary.
+     It never shows other candidates, rankings, scores, flags or private employer notes. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your application status</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23101a33%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%277%27 fill=%27%23f2b134%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><span class="brand">AI Hiring Agent</span><span class="topbar-tag">Evidence first. A person decides.</span></div></header>
+<main class="page narrow">
+  <h1>Your application</h1>
+  <p id="status-line" class="note">Loading...</p>
+  <div id="submitted" class="card" hidden>
+    <strong>Submitted</strong>
+    <p>Thank you. Your interview was received.</p>
+    <p id="estimate"></p>
+  </div>
+  <h2>Where you are</h2>
+  <ol id="timeline" class="timeline"></ol>
+  <div class="card">
+    <strong>What happens next</strong>
+    <p id="next-step"></p>
+    <p class="hint">A person makes every decision. The AI only collects evidence and suggests scores.</p>
+    <p id="slots-box" hidden><a id="slots-link" href="#">Choose an interview time</a></p>
+  </div>
+  <div class="card">
+    <strong>Need a person to look again, or need an adjustment?</strong>
+    <p class="hint">You can ask for a human review of your result, or ask for an accommodation (for example extra time or another format).
+      Do not put sensitive health details here: say what you need, not why.</p>
+    <label>Optional note (up to 500 characters) <textarea id="note" rows="3" maxlength="500"></textarea></label>
+    <p><button id="ask-review">Request human review</button> <button id="ask-accommodation">Request an accommodation</button></p>
+    <p id="request-status" class="note"></p>
+  </div>
+  <div id="inbox-box" hidden>
+    <h2>Messages from the hiring team</h2>
+    <div id="inbox"></div>
+  </div>
+  <div id="summary-box" hidden>
+    <h2>Your evidence summary</h2>
+    <p id="summary-note" class="hint"></p>
+    <div id="summary"></div>
+  </div>
+</main>
+<script src="/app/common.js"></script>
+<script>
+  // The candidate's private token comes from the address: candidate_status.html?token=...
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const el = (id) => document.getElementById(id);
+  const LEVEL_TEXT = { sufficient: "Sufficient evidence", partial: "Partial evidence", insufficient: "Insufficient evidence" };
+
+  // Plain fetch (not the employer helper): candidates have no employer token.
+  async function api(method, path, body) {
+    const options = { method };
+    if (body) { options.headers = { "Content-Type": "application/json" }; options.body = JSON.stringify(body); }
+    const response = await fetch(path, options);
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* no JSON body */ }
+    return { ok: response.ok, status: response.status, data };
+  }
+
+  function renderStatus(data) {
+    el("status-line").textContent = "Current status: " + data.current_label;
+    el("submitted").hidden = !data.submitted;
+    el("estimate").textContent = data.estimated_review;
+    el("next-step").textContent = data.next_step;
+    el("slots-box").hidden = !["shortlisted", "physical_interview"].includes(data.current);
+    el("slots-link").href = "/app/slots.html?token=" + encodeURIComponent(token);
+    el("timeline").replaceChildren(...data.steps.map((s) => h("li", s.label + (s.state === "current" ? "  (you are here)" : ""), "step-" + s.state)));
+    el("inbox-box").hidden = !data.messages.length;
+    el("inbox").replaceChildren(...data.messages.map((m) => h("div", m.body, "msg-preview")));
+    el("request-status").textContent = data.requests.length
+      ? "Sent: " + data.requests.map((r) => r.kind.replace("_", " ") + " (" + r.status + ")").join(", ") : "";
+  }
+
+  async function renderSummary() {
+    const r = await api("GET", `/candidate/${encodeURIComponent(token)}/summary`);
+    el("summary-box").hidden = !r.ok;
+    if (!r.ok) return;
+    el("summary-note").textContent = r.data.note;
+    const box = el("summary"); box.replaceChildren();
+    r.data.strengths.forEach((s) => {
+      const card = h("div", null, "card");
+      card.appendChild(h("strong", s.quality));
+      s.quotes.forEach((q) => card.appendChild(h("div", `"${q.quote}" (turn ${q.turn_no})`, "quote")));
+      box.appendChild(card);
+    });
+    r.data.soft.forEach((s) => box.appendChild(h("div", s.quality + ": " + LEVEL_TEXT[s.level] + ". " + s.reason, "card")));
+    if (r.data.less_evidence.length) box.appendChild(h("p", "The interview showed less evidence about: " + r.data.less_evidence.join(", ") + ".", "hint"));
+  }
+
+  async function ask(kind) {
+    const r = await api("POST", `/candidate/${encodeURIComponent(token)}/request-review`, { kind, note: el("note").value });
+    el("request-status").className = r.ok ? "note" : "error";
+    el("request-status").textContent = r.ok ? "Your request was sent to the hiring team." : (r.data.detail || "Could not send.");
+    if (r.ok) load();
+  }
+
+  async function load() {
+    const r = await api("GET", `/candidate/${encodeURIComponent(token)}/status`);
+    if (!r.ok) { el("status-line").className = "error"; el("status-line").textContent = r.data.detail || "This status link is not valid."; return; }
+    renderStatus(r.data);
+    if (r.data.summary_available) renderSummary();
+  }
+
+  el("ask-review").onclick = () => ask("human_review");
+  el("ask-accommodation").onclick = () => ask("accommodation");
+  if (!token) { el("status-line").className = "error"; el("status-line").textContent = "This page needs the link from your interview screen."; } else load();
+</script>
+</body>
+</html>

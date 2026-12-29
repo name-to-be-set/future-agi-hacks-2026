@@ -118,9 +118,9 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE TABLE IF NOT EXISTS messages (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
-    kind         TEXT NOT NULL CHECK (kind IN ('thank_you', 'shortlist', 'not_selected', 'schedule', 'feedback')),
+    kind         TEXT NOT NULL CHECK (kind IN ('thank_you', 'shortlist', 'not_selected', 'schedule', 'feedback', 'reminder')),
     body         TEXT NOT NULL,
-    status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved')),
+    status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'sent')),
     created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 -- Append-only record of what the AI and people did. No foreign keys on purpose: deleting a candidate
@@ -215,16 +215,6 @@ CREATE TABLE IF NOT EXISTS background_checks (
     created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at   TEXT
 );
--- Where a shortlisted candidate is in the process, recorded by a person (see backend/stages.py). decision_id ties
--- the mark to the shortlist decision it was made under, so a later decision starts the path again.
-CREATE TABLE IF NOT EXISTS candidate_stages (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
-    stage        TEXT NOT NULL CHECK (stage IN ('conversation', 'offer')),
-    decision_id  INTEGER NOT NULL,
-    by_human     TEXT NOT NULL,
-    time         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
 -- How a hire went, recorded by a person after an offer (backend/outcomes.py). Used only to compare with the agent's scores.
 CREATE TABLE IF NOT EXISTS candidate_outcomes (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -283,6 +273,31 @@ CREATE TABLE IF NOT EXISTS interview_bookings (
     created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- A candidate asking for a person to review their result, or for an accommodation. The note is the
+-- candidate's own text: it is shown to the employer as data and never read by the scorer. Deleted with the candidate.
+CREATE TABLE IF NOT EXISTS review_requests (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('human_review', 'accommodation')),
+    note         TEXT,
+    status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'handled')),
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- What the employer assistant proposed. A write tool only creates a 'pending' row; nothing happens until the
+-- employer confirms it (backend/assistant.py). Holds ids and settings, never candidate text. Deleted with the role.
+CREATE TABLE IF NOT EXISTS assistant_actions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id      INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    tool         TEXT NOT NULL,
+    args_json    TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled', 'failed')),
+    result_json  TEXT,
+    decided_by   TEXT,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at   TEXT
+);
+
 -- Per-role message templates (shortlist, not_selected, scheduling, reminder). Merge fields look like {name}.
 CREATE TABLE IF NOT EXISTS message_templates (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -309,18 +324,26 @@ MIGRATIONS = [
     ("audit_log", "entity_type", "TEXT"), ("audit_log", "entity_id", "INTEGER"), ("audit_log", "detail_json", "TEXT"),
     ("messages", "approved_by", "TEXT"), ("messages", "sent_at", "TEXT"),
     ("roles", "retention_days", "INTEGER"),  # NULL = keep until the employer deletes the data
+    ("candidates", "status_token", "TEXT"),  # private token for the candidate's own status page
 ]
 
 
 def _allow_feedback_messages(conn: sqlite3.Connection) -> None:
-    """Let an older database accept message kind "feedback". SQLite cannot change a CHECK in place, so the
-    table is rebuilt with the same columns and rows. Nothing happens if the table already allows it."""
+    """Let an older database accept message kinds "feedback" and "reminder" and status "sent". SQLite cannot
+    change a CHECK in place, so the table is rebuilt with the same columns and rows. Nothing happens if the
+    table already allows all three."""
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'").fetchone()
-    if row is None or "'feedback'" in row["sql"]:
+    if row is None:
         return
-    new_sql = row["sql"].replace("'schedule')", "'schedule', 'feedback')")
+    new_sql = row["sql"]
+    if "'feedback'" not in new_sql:
+        new_sql = new_sql.replace("'schedule')", "'schedule', 'feedback')")
+    if "'reminder'" not in new_sql:
+        new_sql = new_sql.replace("'feedback')", "'feedback', 'reminder')")
+    if "'sent'" not in new_sql:
+        new_sql = new_sql.replace("('draft', 'approved')", "('draft', 'approved', 'sent')")
     if new_sql == row["sql"]:
-        return  # a shape we do not know: leave it alone rather than guess
+        return  # already up to date, or a shape we do not know: leave it alone rather than guess
     conn.execute("ALTER TABLE messages RENAME TO messages_old")
     conn.execute(new_sql)
     conn.execute("INSERT INTO messages SELECT * FROM messages_old")
@@ -343,13 +366,38 @@ def _move_identity(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _move_old_stages(conn: sqlite3.Connection) -> None:
+    """Older files tracked progress in candidate_stages (conversation, offer) plus decisions. Copy that into
+    candidates.stage once, then drop the old table. shortlist -> shortlisted (conversation -> physical_interview,
+    offer -> offer), ask_more -> in_review, reject -> closed. Candidates without a decision stay 'interviewed'."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'candidate_stages'").fetchone():
+        return
+    for candidate in conn.execute("SELECT id FROM candidates").fetchall():
+        decision = conn.execute("SELECT id, decision FROM decisions WHERE candidate_id = ? ORDER BY id DESC LIMIT 1",
+                                (candidate["id"],)).fetchone()
+        if decision is None:
+            continue
+        stage = {"ask_more": "in_review", "reject": "closed"}.get(decision["decision"], "shortlisted")
+        if decision["decision"] == "shortlist":
+            mark = conn.execute("SELECT stage FROM candidate_stages WHERE candidate_id = ? AND decision_id = ? "
+                                "ORDER BY id DESC LIMIT 1", (candidate["id"], decision["id"])).fetchone()
+            if mark:
+                stage = {"conversation": "physical_interview", "offer": "offer"}[mark["stage"]]
+        conn.execute("UPDATE candidates SET stage = ? WHERE id = ?", (stage, candidate["id"]))
+    conn.execute("DROP TABLE candidate_stages")
+    conn.commit()
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns that an older database file does not have yet (CREATE TABLE IF NOT EXISTS skips them)."""
     for table, column, kind in MIGRATIONS:
         existing = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
         if column not in existing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    # Tokens must be unique. NULL is allowed many times (older candidates have none).
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_status_token ON candidates(status_token)")
     conn.commit()
+    _move_old_stages(conn)
     _move_identity(conn)
     _allow_feedback_messages(conn)
 

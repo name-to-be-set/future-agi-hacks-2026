@@ -298,6 +298,25 @@ def soft_levels(conn: sqlite3.Connection, candidate_id: int) -> dict[str, str]:
     return {s["quality"]: s["level"] for s in soft_summaries(conn, candidate_id)}
 
 
+def quality_rows(conn: sqlite3.Connection, candidate_id: int, scores: list[dict], weights: dict) -> list[dict]:
+    """The numeric qualities of one candidate as shown to the employer: name, weight, score (or insufficient),
+    confidence, reason, checker verdict, and the cited quotes with turn numbers.
+    Soft qualities (honesty, mindset, calm) and old score rows for them are left out; see soft_summaries()."""
+    ledger = {e["id"]: e for e in list_rows(conn, "evidence", candidate_id=candidate_id)}
+    rows = []
+    for score in sorted((s for s in scores if s["quality"] in NUMERIC_QUALITIES),
+                        key=lambda s: CANDIDATE_QUALITIES.index(s["quality"])):
+        cited = [ledger[i] for i in json.loads(score["evidence_ids"] or "[]") if i in ledger]
+        rows.append({
+            "quality": score["quality"], "name": QUALITIES[score["quality"]],
+            "weight": weights.get(score["quality"]),
+            "score": score["score"], "insufficient": score["score"] is None,
+            "confidence": score["confidence"], "reason": score["reason"],
+            "checker_status": score["checker_status"], "checker_note": score["checker_note"],
+            "evidence": [{"quote": e["quote"], "turn_no": e["turn_no"], "strength": e["strength"]} for e in cited]})
+    return rows
+
+
 def load_summary(conn: sqlite3.Connection, candidate_id: int, weights: dict) -> tuple[list[dict], dict]:
     """The candidate's score rows and their summary (final score and coverage, soft qualities included in coverage)."""
     scores = list_rows(conn, "scores", candidate_id=candidate_id)

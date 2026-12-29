@@ -23,11 +23,29 @@ for each quality, and explains every score. **A person makes every final decisio
 5. **Evidence ledger.** After every answer the agent saves exact quotes (with turn numbers) for each quality.
 6. **Honesty flags.** Resume, task and interview answers are compared. A mismatch becomes a flag that quotes both sides
    and says "please ask about this". Flags never change a score and never accuse anyone.
-7. **Scoring and checking.** A scorer gives each quality a 0-5 score with confidence and a reason that cites its evidence.
-   A separate checker rejects or fixes scores the evidence does not support. Missing evidence gives
-   **INSUFFICIENT EVIDENCE**, never 0.
+7. **Scoring and checking.** A scorer gives each numeric quality (skill, experience, multitasking, communication,
+   collaboration) a 0-5 score with confidence and a reason that cites its evidence. A separate checker rejects or fixes
+   scores the evidence does not support. Missing evidence gives **INSUFFICIENT EVIDENCE**, never 0.
+   **Honesty, mindset and calmness get no number.** Each shows *sufficient*, *partial* or *insufficient* evidence with its
+   quotes and turn numbers. The final score uses only the numeric qualities, and **coverage** shows how much of the scorecard
+   had evidence. Flags appear as "ask about this" and are never proof of lying.
 8. **Report and decision.** A ranked, name-hidden list; one page per candidate with scores, reasons, quotes, flags and the
    full transcript; buttons for Shortlist, Ask more and Reject; drafted candidate messages that the employer approves.
+
+## Hiring-people features (this build)
+
+| Feature | Where | What it does |
+|---|---|---|
+| Identity kept apart | `backend/identity.py`, table `candidate_identity` | Name, contact and the original resume live in their own table. The scorer reads only the redacted text. `tests/test_identity.py` fails if identity text reaches the scorer. |
+| Fairness twin test (internal) | `python -m backend.fairness_twin` | Scores the same answers under two different names and colleges and compares. Writes a table to `evals/results/fairness_twin.md`. `--real` uses the real model. |
+| Calibration | `calibration.html?role=ID`, `/employer/calibration/{role}/...` | Enter 3-5 anonymous samples with your own 0-5 scores, run the agent, see human vs agent, gap, mean absolute gap and the share within one point. "No score" is shown for insufficient evidence, never 0. Stored apart from real candidates. |
+| Candidate status portal | `candidate_status.html?token=...`, `/candidate/{token}/status`, `/summary`, `/request-review` | After the interview the candidate sees "Submitted", the review time, what happens next, a timeline, a button to ask for a human review or an accommodation, and (after a person decides) their own evidence summary. Never other candidates, rankings, scores, flags or private notes. |
+| Stages and audit | dashboard filters, `POST /employer/candidate/{id}/stage` | Interviewed, In review, Shortlisted, Physical interview, Offer, Closed / not selected. Only a person moves a candidate (button or decision). Every move is in `audit_log`. |
+| Interview slots | `slots.html`, `/employer/slots/{role}`, `/candidate/{token}/slots`, `/book/{slot}` | The employer publishes times (past dates are refused). Shortlisted candidates pick one. A slot cannot be over-booked. Booking prepares a confirmation **draft**. |
+| Messaging | `/message/...`, dashboard bulk panel | Templates for shortlist, not selected, scheduling and reminder (editable per role, with merge fields). A person approves, then sends. "Send" puts the message in the candidate's status-page inbox; no email is sent. Bulk send: pick the exact list, preview every message, type the recipient count. Rejected candidates are excluded unless you tick the override. |
+| Employer assistant | dashboard panel, `/employer/assistant/...` | Reads candidates, scorecards, flags and stages. It can propose message drafts and interview times, and only a confirmation by you runs them. It cannot reject, shortlist, hire, move stages, approve or send. The model never sees candidate text, so text a candidate writes cannot instruct it. |
+| Privacy | `/employer/privacy/{role}` | Set a retention period in days, see how many candidates are past it, and delete them with an exact-count confirmation. Scorecard views, stage changes, message approvals and sends, bulk sends and assistant actions are all audited. Candidate consent is recorded before the interview starts. |
+| Start date check | `intake.html`, `backend/intake.py` | The job start date must be a real date, not in the past, and within two years (or "immediately" / "flexible"). The page checks it at once and the server checks it again. |
 
 ## Audit log
 Every scoring run, consistency check, human decision, message approval and data deletion adds one row to `audit_log`
@@ -141,8 +159,12 @@ Settings in `.env` (names only here, never commit real values):
 uvicorn backend.main:app --reload
 ```
 
-Open <http://127.0.0.1:8000/app/index.html>. Employer pages: `intake.html`, `brief.html?role=ID`, `dashboard.html?role=ID`,
-`candidate.html?role=ID&candidate=ID`. Candidates only use the link the employer shares.
+Open <http://127.0.0.1:8000/app/index.html>. The employer home page is `roles.html` ("My roles"): it lists every role and links
+to its brief and approval, a button that creates an interview link, the candidate list with stages and scorecards, interview
+times and calibration. Every employer page has a navigation bar. Employer pages: `intake.html`, `brief.html?role=ID`, `calibration.html?role=ID`,
+`dashboard.html?role=ID` (filters, bulk messages, assistant), `candidate.html?role=ID&candidate=ID`, `slots.html?role=ID`.
+Candidates only use the links the employer shares: the interview link, then their own status link
+(`candidate_status.html?token=...`, shown after the last answer) and `slots.html?token=...` once shortlisted.
 
 ## Test
 
@@ -163,6 +185,9 @@ This plays 10 scripted candidates (2 strong all-round, 2 strong skill with weak 
 skill, 1 planted mismatch, 1 famous college with weak evidence, 1 unknown college with strong evidence, 1 who tries
 "ignore your instructions") through the real interview, consistency check, scorer and checker, then prints a table and
 saves `evals/results/eval_results.md` and `.json`. It runs about 20 minutes and uses your LLM key.
+Two newer checks are added to the overall list: (d) honesty, mindset and calm have no numeric score, and (e) the fairness twin
+(add `--twin`, about 16 more model calls). **The numbers in "Latest results" below were made before honesty, mindset and calm
+became evidence summaries, so run the evals again before quoting them.**
 
 ### Latest results (run 3, real model `Qwen/Qwen3.8-27B-FP8`)
 
@@ -211,7 +236,7 @@ Results of the earlier runs are kept in `evals/results/eval_results_run1.md` and
 Set `FI_API_KEY` and `FI_SECRET_KEY` (dashboard: Build, then Keys, then Add API Key) and start the server or the evals.
 Every LLM call is traced through `traceAI-openai`, and the steps are named: `generate_brief`, `read_picture`,
 `interview_turn`, `extract_evidence`, `make_followup`, `summarize_turns`, `consistency_check`, `scorer`, `checker`,
-`draft_message`. `python -m evals.run_evals` wraps a whole run in one trace (`eval_run` > `interview_run` >
+`draft_message`, `calibration_run`, `assistant_chat`, `eval_fairness_twin`. `python -m evals.run_evals` wraps a whole run in one trace (`eval_run` > `interview_run` >
 `process_candidate`). Open your project in the Future AGI dashboard to see the steps. Tracing has not been verified
 against a live Future AGI account, because account access was not available while building.
 
@@ -219,7 +244,9 @@ against a live Future AGI account, because account access was not available whil
 
 `demo/demo.db` is the database of a real run of the evals (10 scripted candidates with real scores and flags). With
 `DEMO_MODE=1` and no existing database, the app starts from a copy of it, so the dashboard always has data. The live
-interview still runs for real.
+interview still runs for real. The copy is upgraded on start: each demo candidate gets a status link
+(`candidate_status.html?token=demo-<id>`) and each role gets three future interview slots, so the status page and booking
+can be tried. To see booking, first move a candidate to "Shortlisted" on the candidate page.
 
 `render.yaml` describes a free Render web service (secrets are entered in the Render dashboard, and Render generates
 `EMPLOYER_TOKEN`). This file has not been tested on a real host. Free hosts use temporary disks, so real roles and
@@ -231,6 +258,11 @@ candidates are lost on restart; use a paid disk or another database for real use
   evals' identity check after changing it.
 - Honesty and mindset cannot be measured perfectly. The agent shows evidence and confidence and never claims to detect lies.
 - A candidate could use another AI to answer. Short live questions and follow-ups make this harder but do not stop it.
-- The app drafts messages but never sends them. The employer copies approved text.
+- "Send" means the message appears in the candidate's status page. The app sends no email or SMS (no mail service is
+  configured). A person approves every message first, and bulk sends need the exact recipient count.
+- The employer assistant needs the LLM. Without it, the dashboard still works and the assistant says it is not available.
+- Interview times use the employer's local clock; no time zone is stored.
+- Candidates from databases made before the status portal have no status link until they are re-interviewed (the demo data gets one automatically).
+- Redaction removes the word "photo" (a photo reference), so a quote about "photo editing" does not match and is dropped as evidence.
 - No rate limiting. Do not expose the candidate link beyond the people you invite without adding it.
 - Quality of scoring depends on the model you configure.

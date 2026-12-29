@@ -1,4 +1,4 @@
-# test_fairness.py
+﻿# test_fairness.py
 # Tests the fairness report: the 5-candidate minimum, the averages, coverage and pass rates, drift flags
 # against the role average and the last snapshot, snapshot saving, the feature flag, and that no person is identifiable.
 # It exists because small samples must stay hidden and the report must never reveal an individual.
@@ -28,7 +28,7 @@ def cohort(conn, role_id, skill, calm=None, **extra):
     for index, value in enumerate(skill):
         scores = {"skill": value}
         if calm is not None:
-            scores["calm"] = calm[index]
+            scores["multitasking"] = calm[index]
         add(conn, role_id, scores, **extra)
 
 
@@ -62,7 +62,7 @@ def test_candidates_who_are_not_scored_are_not_counted(conn, role_id):
 def test_a_quality_with_fewer_than_five_scores_is_hidden(conn, role_id):
     cohort(conn, role_id, [4, 4, 4, 4, 4], calm=[3, 3, 3, 3, None])
     stats = fairness.compute_stats(conn, role_id)
-    calm = quality(stats, "calm")
+    calm = quality(stats, "multitasking")
     assert stats["enough"] and calm["shown"] is False and calm["n_scored"] == 4 and "average" not in calm
     assert quality(stats, "skill")["shown"] is True
 
@@ -93,7 +93,7 @@ def test_overall_is_hidden_when_fewer_than_five_have_a_final_score(conn, role_id
 def test_a_quality_far_from_the_others_is_flagged(conn, role_id):
     cohort(conn, role_id, [5, 5, 5, 4, 5], calm=[2, 2, 2, 2, 2])
     flags = fairness.drift_flags(fairness.compute_stats(conn, role_id), None)
-    assert {f["quality"] for f in flags} == {"skill", "calm"} and {f["kind"] for f in flags} == {"vs_role_average"}
+    assert {f["quality"] for f in flags} == {"skill", "multitasking"} and {f["kind"] for f in flags} == {"vs_role_average"}
     assert "above" in next(f for f in flags if f["quality"] == "skill")["note"]
 
 
@@ -209,3 +209,4 @@ def test_flag_values(monkeypatch):
     assert fairness.enabled() is False
     monkeypatch.setenv("ENABLE_FAIRNESS", "yes")
     assert fairness.enabled() is True
+

@@ -26,16 +26,26 @@
       <span id="decision" class="note"></span>
     </p>
     <p id="language-warning" class="flag" hidden></p>
-    <p><strong>Stage:</strong> <span id="stage"></span>
-      <button id="stage-conversation" hidden>Mark: live conversation held</button>
-      <button id="stage-offer" hidden>Mark: offer made</button>
-      <span class="hint">You record these two steps yourself. The app sends nothing to the candidate.</span></p>
+    <p><strong>Stage:</strong> <span id="stage"></span></p>
+    <p id="stage-buttons"></p>
+    <p class="hint">Only you move a candidate between stages. Each move is saved in the audit log. The app sends nothing to the candidate.</p>
     <p id="outcome-box" hidden><strong>How did this hire go?</strong>
       <button data-o="good">Went well</button><button data-o="mixed">Mixed</button><button data-o="poor">Did not go well</button>
       <span class="hint">Used only to compare with the agent's scores later. It changes no score or decision.</span></p>
+    <div id="requests" hidden>
+      <h2>The candidate asked for</h2>
+      <p class="hint">This is the candidate's own text. It changes no score, stage or decision. You decide what to do.</p>
+      <div id="requests-body"></div>
+    </div>
     <h2>What the agent could and could not judge</h2>
     <div id="qualities"></div>
-    <h2>Please ask about this</h2>
+    <h2>Evidence summaries (no score)</h2>
+    <p class="hint">Honesty, mindset and calmness are not scored with numbers. Each shows how much evidence was found:
+      sufficient, partial or insufficient. "Insufficient" means the interview did not show it, not that the candidate lacks it.
+      These do not change the final score.</p>
+    <div id="soft-skills"></div>
+    <h2>Ask about this</h2>
+    <p class="hint">These are questions to raise with the candidate. A flag is never proof that someone lied.</p>
     <div id="flags"></div>
     <div id="verification" hidden>
       <h2>Public GitHub check (for you only, never used for scoring)</h2>
@@ -58,6 +68,7 @@
       <select id="kind">
         <option value="feedback">What we saw (for everyone who finished)</option><option value="thank_you">Thank you</option><option value="shortlist">Shortlist</option>
         <option value="not_selected">Not selected</option><option value="schedule">Schedule an interview</option>
+        <option value="reminder">Interview reminder</option>
       </select>
       <input type="text" id="details" size="40" placeholder="For scheduling: your available times">
       <button id="draft">Draft</button>
@@ -65,7 +76,9 @@
     <div id="message-box" hidden>
       <textarea id="message-text" rows="8"></textarea>
       <p><button id="save-msg">Save edits</button> <button id="approve-msg">Approve</button>
+         <button id="send-msg" disabled>Send to candidate</button>
          <button id="copy-msg" disabled>Copy</button> <span id="msg-status" class="note"></span></p>
+      <p class="hint">Sending puts the message in the candidate's status page inbox. Nothing is sent until you approve it and press Send.</p>
     </div>
     <div id="physical" hidden>
       <h2>Volunteered height and weight (never scored)</h2>
@@ -81,6 +94,7 @@
 <script>
   const params = new URLSearchParams(location.search);
   const roleId = params.get("role"), candidateId = params.get("candidate");
+  employerNav(roleId);
   const statusBox = document.getElementById("status");
   let messageId = null;
   document.getElementById("back").href = `/app/dashboard.html?role=${roleId}`;
@@ -97,16 +111,15 @@ function render(d) {
   if (d.physical) document.getElementById("physical-text").textContent = "Job requirement: " + d.physical.requirement + ". Height: " + (d.physical.height_cm || "not given") + " cm. Weight: " + (d.physical.weight_kg || "not given") + " kg. This is shown for your information only and does not change any score.";
     document.getElementById("title").textContent = d.label;
     document.getElementById("summary").textContent = d.final === null
-      ? "INSUFFICIENT EVIDENCE for a final score. Status: " + d.status
-      : `Score ${d.final_percent}/100 over the qualities with evidence. Coverage ${Math.round(d.coverage * 100)}%, confidence ${d.confidence}. Status: ${d.status}.`;
+      ? `INSUFFICIENT EVIDENCE for a final score. Coverage ${Math.round(d.coverage * 100)}% of the scorecard had evidence. Status: ${d.status}`
+      : `Score ${d.final_percent}/100 from the numeric qualities that have evidence. Coverage ${Math.round(d.coverage * 100)}% of the scorecard had evidence, confidence ${d.confidence}. Status: ${d.status}.`;
     document.getElementById("decision").textContent = d.decision ? `Your decision: ${d.decision.decision} (by ${d.decision.by_human})` : "No decision yet.";
 
     const warning = document.getElementById("language-warning");
     warning.hidden = !d.language;
     if (d.language) warning.textContent = "Interview language: " + d.language + ". The blind-screening rules were built for English, so names, gender words or college names written in " + d.language + " may not have been fully removed before scoring.";
     document.getElementById("stage").textContent = d.stage_label;
-    document.getElementById("stage-conversation").hidden = d.stage !== "shortlisted";
-    document.getElementById("stage-offer").hidden = d.stage !== "conversation";
+    renderStageButtons(d.stage);
     document.getElementById("outcome-box").hidden = d.stage !== "offer";
     const box = document.getElementById("qualities"); box.replaceChildren();
     d.qualities.forEach((q) => {
@@ -119,9 +132,21 @@ function render(d) {
       box.appendChild(card);
     });
 
+    document.getElementById("requests").hidden = !d.candidate_requests.length;
+    document.getElementById("requests-body").replaceChildren(...d.candidate_requests.map((r) =>
+      h("div", (r.kind === "human_review" ? "Human review" : "Accommodation") + " (" + r.status + ")" + (r.note ? ': "' + r.note + '"' : ""), "flag")));
+    const soft = document.getElementById("soft-skills"); soft.replaceChildren();
+    const LEVEL_TEXT = { sufficient: "Sufficient evidence", partial: "Partial evidence", insufficient: "Insufficient evidence" };
+    d.soft_skills.forEach((s) => {
+      const card = h("div", null, "card" + (s.level === "insufficient" ? " insufficient" : ""));
+      card.appendChild(h("strong", s.name + ": " + LEVEL_TEXT[s.level]));
+      card.appendChild(h("div", s.reason));
+      s.evidence.forEach((e) => card.appendChild(h("div", `"${e.quote}"  (turn ${e.turn_no}, ${e.strength})`, "quote")));
+      soft.appendChild(card);
+    });
     const flags = document.getElementById("flags"); flags.replaceChildren();
-    if (!d.flags.length) flags.appendChild(h("div", "No flags.", "note"));
-    d.flags.forEach((f) => {
+    if (!d.ask_about.length) flags.appendChild(h("div", "Nothing to ask about.", "note"));
+    d.ask_about.forEach((f) => {
       const div = h("div", null, "flag");
       div.appendChild(h("div", f.type.replace("_", " ") + ": " + (f.note || "")));
       if (f.quote_a) div.appendChild(h("div", `A (${f.source_a}): "${f.quote_a}"`, "quote"));
@@ -217,11 +242,22 @@ async function load() {
     localStorage.setItem("decider", who);
     try { await employerJson(`/report/${roleId}/${candidateId}/outcome`, json("POST", { outcome: b.dataset.o, by_human: who })); statusBox.textContent = "Outcome saved."; } catch (e) { fail(e); }
   });
-  ["conversation", "offer"].forEach((stage) => document.getElementById("stage-" + stage).onclick = async () => {
+  // One button per stage. Only you move a candidate; every move is saved in the audit log.
+  async function moveStage(stage) {
     const who = localStorage.getItem("decider") || prompt("Your name (saved with this step):") || "employer";
     localStorage.setItem("decider", who);
-    try { await employerJson(`/report/${roleId}/${candidateId}/stage`, json("POST", { stage, by_human: who })); load(); } catch (e) { fail(e); }
-  });
+    try { await employerJson(`/employer/candidate/${candidateId}/stage`, json("POST", { stage, by_human: who })); load(); } catch (e) { fail(e); }
+  }
+  const STAGES = [["interviewed", "Interviewed"], ["in_review", "In review"], ["shortlisted", "Shortlisted"],
+                  ["physical_interview", "Physical interview"], ["offer", "Offer"], ["closed", "Closed / not selected"]];
+  function renderStageButtons(current) {
+    document.getElementById("stage-buttons").replaceChildren(...STAGES.map(([key, label]) => {
+      const button = h("button", label, key === current ? "filter-on" : "");
+      button.disabled = key === current;
+      button.onclick = () => moveStage(key);
+      return button;
+    }));
+  }
   document.getElementById("rescore").onclick = async () => {
     try { await employerJson(`/report/${roleId}/${candidateId}/rescore`, json("POST")); statusBox.textContent = "Scoring again. Reload in a minute."; } catch (e) { fail(e); }
   };
@@ -236,8 +272,9 @@ async function load() {
     messageId = m.id;
     document.getElementById("message-box").hidden = false;
     document.getElementById("message-text").value = m.body;
-    document.getElementById("copy-msg").disabled = m.status !== "approved";
-    msgStatus.textContent = m.status === "approved" ? "Approved. You can copy it." : "Draft: edit, then approve.";
+    document.getElementById("copy-msg").disabled = m.status === "draft";
+    document.getElementById("send-msg").disabled = m.status !== "approved";
+    msgStatus.textContent = m.status === "sent" ? "Sent." : m.status === "approved" ? "Approved by " + m.approved_by + ". You can send or copy it." : "Draft: edit, then approve.";
   }
   document.getElementById("draft").onclick = async () => {
     msgStatus.textContent = "Drafting...";
@@ -252,7 +289,16 @@ async function load() {
   document.getElementById("approve-msg").onclick = async () => {
     try {
       await employerJson(`/message/item/${messageId}`, json("PUT", { body: document.getElementById("message-text").value }));
-      showMessage(await employerJson(`/message/item/${messageId}/approve`, json("POST")));
+      const who = localStorage.getItem("decider") || prompt("Your name (saved as the approver):") || "employer";
+      localStorage.setItem("decider", who);
+      showMessage(await employerJson(`/message/item/${messageId}/approve`, json("POST", { by_human: who })));
+    } catch (e) { msgStatus.textContent = e.message; }
+  };
+  document.getElementById("send-msg").onclick = async () => {
+    if (!confirm("Send this message to the candidate now?")) return;
+    try {
+      const who = localStorage.getItem("decider") || "employer";
+      showMessage(await employerJson(`/message/${candidateId}/send`, json("POST", { message_id: messageId, by_human: who })));
     } catch (e) { msgStatus.textContent = e.message; }
   };
   document.getElementById("copy-msg").onclick = async () => {

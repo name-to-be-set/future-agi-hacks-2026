@@ -1,4 +1,4 @@
-# test_report.py
+﻿# test_report.py
 # Tests the report API (ranked list, candidate page, decisions, rescore, delete) and the employer
 # access check. Uses an in-memory database and seeded scores; no LLM or network is needed.
 
@@ -51,7 +51,7 @@ def add_candidate(conn, role_id, skill=None, name=None, status="scored"):
     insert_row(conn, "scores", {"candidate_id": cid, "quality": "skill", "score": skill,
                                 "confidence": "high" if skill else None, "reason": f"Posted daily [#{evidence}]." if skill else "Not enough evidence",
                                 "checker_status": "approved" if skill else "n/a", "evidence_ids": json.dumps([evidence] if skill else [])})
-    insert_row(conn, "scores", {"candidate_id": cid, "quality": "calm", "score": None, "reason": "No evidence",
+    insert_row(conn, "scores", {"candidate_id": cid, "quality": "communication", "score": None, "reason": "No evidence",
                                 "checker_status": "n/a", "evidence_ids": "[]"})
     return cid
 
@@ -97,9 +97,9 @@ def test_candidate_page_shows_scores_reasons_evidence_and_turn_numbers(conn, cli
 def test_candidate_page_says_what_could_not_be_judged(conn, client, role_id):
     cid = add_candidate(conn, role_id, skill=4)
     body = client.get(f"/report/{role_id}/{cid}").json()
-    calm = next(q for q in body["qualities"] if q["quality"] == "calm")
+    calm = next(q for q in body["qualities"] if q["quality"] == "communication")
     assert calm["insufficient"] is True and calm["score"] is None
-    assert any("Calm" in name for name in body["could_not_judge"])
+    assert any("communication" in name for name in body["could_not_judge"])
 
 
 def test_original_details_and_transcript_appear_only_on_the_candidate_page(conn, client, role_id):
@@ -240,3 +240,4 @@ def test_forwarded_requests_with_the_right_token_are_allowed(conn, role_id, monk
         assert response.status_code == 200
     finally:
         app.dependency_overrides.clear()
+

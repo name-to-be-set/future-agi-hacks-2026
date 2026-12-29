@@ -1,0 +1,9 @@
+# reminder.txt
+# Fixed text of the interview reminder message, filled in by backend/messages.py. Lines starting with # are removed.
+# It exists so booked candidates get a short, clear reminder, with no AI-written wording.
+Hello {name},
+A reminder about your in-person interview for {role}.
+When and where: {slot}
+We look forward to meeting you.
+Best wishes,
+the hiring team

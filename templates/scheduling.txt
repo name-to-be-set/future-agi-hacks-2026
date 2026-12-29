@@ -1,0 +1,9 @@
+# scheduling.txt
+# Fixed text of the interview confirmation message, filled in by backend/messages.py. Lines starting with # are removed.
+# It exists so a booked interview always gets a clear confirmation, with no AI-written wording.
+Hello {name},
+This confirms your in-person interview for {role}.
+When and where: {slot}
+If this time no longer works for you, please tell us as soon as you can through your status page, and we will try to find another.
+Best wishes,
+the hiring team

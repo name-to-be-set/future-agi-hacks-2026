@@ -27,6 +27,7 @@
 <script>
   const params = new URLSearchParams(location.search);
   const roleId = params.get("role");
+  employerNav(roleId);
   const candidateId = params.get("candidate");
   const statusBox = document.getElementById("status");
   function render(data) {

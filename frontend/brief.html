@@ -39,6 +39,7 @@
   const BRIEF_LISTS = ["responsibilities", "must_haves", "nice_to_haves", "deal_breakers", "unknowns"];
 
   const roleId = new URLSearchParams(location.search).get("role");
+  employerNav(roleId);
   document.getElementById("calibration-link").href = `/app/calibration.html?role=${roleId}`;
   const statusBox = document.getElementById("status");
   const content = document.getElementById("content");

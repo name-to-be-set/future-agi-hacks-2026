@@ -1,0 +1,81 @@
+<!-- roles.html
+     Employer home page: every role with its status, how many candidates are at each stage, and buttons to approve the
+     brief and scorecard, create a new interview link, open the candidate list (with each candidate's stage and scorecard),
+     publish interview times and run calibration. It exists so the employer never has to type ?role=ID by hand. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My roles - AI Hiring Agent</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23101a33%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%277%27 fill=%27%23f2b134%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/app/index.html">AI Hiring Agent</a><span class="topbar-tag">Evidence first. A person decides.</span></div></header>
+<main class="page wide">
+  <h1>My roles</h1>
+  <p id="status" class="note">Loading...</p>
+  <p class="hint">Each role has its own brief and scorecard, interview link, candidates, interview times and calibration.
+    A role must be approved before you can create an interview link.</p>
+  <p><a class="cta" href="/app/intake.html">Create a new role</a></p>
+  <div id="roles"></div>
+</main>
+<script src="/app/common.js"></script>
+<script>
+  employerNav(null);
+  const statusBox = document.getElementById("status");
+  const say = (text, bad) => { statusBox.className = bad ? "error" : "note"; statusBox.textContent = text; };
+
+  // One small button-link used for every page of a role.
+  function pageLink(text, path, roleId) {
+    const a = h("a", text, "role-link");
+    a.href = `/app/${path}?role=${roleId}`;
+    return a;
+  }
+
+  // Creates a new private interview link for an approved role and shows its address.
+  async function makeLink(role, output) {
+    try {
+      const data = await employerJson(`/employer/link/${role.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+      output.replaceChildren(h("div", "Share this private link with candidates (expires " + data.expires_at.slice(0, 16).replace("T", " ") + ", up to " + data.max_uses + " uses):", "hint"));
+      const field = document.createElement("input");
+      field.type = "text"; field.readOnly = true; field.value = data.url; field.size = 70;
+      output.appendChild(field);
+    } catch (error) { output.replaceChildren(h("span", error.message, "error")); }
+  }
+
+  function roleCard(role, labels) {
+    const card = h("div", null, "card");
+    card.appendChild(h("strong", role.title));
+    card.appendChild(h("span", role.approved ? "  Approved" : "  Not approved yet", role.approved ? "decision" : "flag"));
+    const stageText = Object.entries(role.counts).filter(([, n]) => n > 0).map(([key, n]) => labels[key] + ": " + n).join(", ");
+    card.appendChild(h("p", role.candidates + " finished interview(s)" + (stageText ? " (" + stageText + ")" : "") + ". " + role.slots + " interview time(s) published. " + role.links + " interview link(s) made.", "hint"));
+    const actions = h("p");
+    actions.appendChild(pageLink(role.approved ? "Brief and scorecard" : "Review and approve the brief", "brief.html", role.id));
+    const linkBox = h("div");
+    const make = h("button", "Create interview link");
+    make.disabled = !role.approved;
+    make.title = role.approved ? "" : "Approve the brief and scorecard first";
+    make.onclick = () => makeLink(role, linkBox);
+    actions.appendChild(make);
+    actions.appendChild(pageLink("Candidates and scorecards", "dashboard.html", role.id));
+    actions.appendChild(pageLink("Interview times", "slots.html", role.id));
+    actions.appendChild(pageLink("Calibration", "calibration.html", role.id));
+    actions.appendChild(pageLink("Review queue", "reviews.html", role.id));
+    card.appendChild(actions);
+    card.appendChild(linkBox);
+    return card;
+  }
+
+  async function load() {
+    try {
+      const data = await employerJson("/employer/roles");
+      document.getElementById("roles").replaceChildren(...data.roles.map((role) => roleCard(role, data.stage_labels)));
+      say(data.roles.length ? "" : "No roles yet. Create your first role.");
+    } catch (error) { say(error.message, true); }
+  }
+  load();
+</script>
+</body>
+</html>

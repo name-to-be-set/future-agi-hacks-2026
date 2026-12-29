@@ -64,7 +64,8 @@ def _check_summary(value, path: str = "output") -> None:
 
 def record(conn: sqlite3.Connection, *, actor: str, action: str, role_id: int | None = None,
            candidate_id: int | None = None, inputs=None, output: dict | None = None,
-           prompts: tuple[str, ...] = (), actor_label: str | None = None) -> int:
+           prompts: tuple[str, ...] = (), actor_label: str | None = None,
+           entity_type: str | None = None, entity_id: int | None = None, detail: dict | None = None) -> int:
     """Append one row to the audit log and return its id.
     Input: actor ("agent" or "human"), action name, optional role and candidate ids, the inputs (hashed,
         never stored), a summary dict of the output, the prompt names used, and for people a label.
@@ -75,14 +76,16 @@ def record(conn: sqlite3.Connection, *, actor: str, action: str, role_id: int | 
         raise ValueError(f"actor must be one of {ACTORS}.")
     summary = output or {}
     _check_summary(summary)
+    _check_summary(detail or {}, "detail")  # detail follows the same rule: ids, numbers and identifier-like text only
     row = (role_id, candidate_id, actor, (actor_label or "").strip()[:MAX_LABEL_CHARS] or None, action,
            os.environ.get("LLM_MODEL") or None if actor == "agent" else None,
            prompt_version(*prompts) if prompts else None,
            hash_value(inputs) if inputs is not None else None,
-           json.dumps(summary, sort_keys=True))
+           json.dumps(summary, sort_keys=True), entity_type, entity_id,
+           json.dumps(detail, sort_keys=True) if detail is not None else None)
     cursor = conn.execute(
         "INSERT INTO audit_log (role_id, candidate_id, actor, actor_label, action, model, prompt_version, "
-        "inputs_hash, output_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+        "inputs_hash, output_json, entity_type, entity_id, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
     conn.commit()
     return cursor.lastrowid
 
@@ -103,5 +106,6 @@ def list_entries(conn: sqlite3.Connection, role_id: int, candidate_id: int | Non
     for row in conn.execute(sql, args):
         entry = dict(row)
         entry["output"] = json.loads(entry.pop("output_json"))
+        entry["detail"] = json.loads(entry.pop("detail_json")) if entry.get("detail_json") else None
         entries.append(entry)
     return entries

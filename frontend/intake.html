@@ -22,7 +22,9 @@
       <label class="box">Hours <input type="text" name="hours"></label>
       <label class="box">Location / remote <input type="text" name="location"></label>
       <label class="box">Pay range <input type="text" name="pay_range"></label>
-      <label class="box">Start date <input type="text" name="start_date"></label>
+      <label class="box">Start date <input type="date" name="start_date" id="start_date">
+        <span id="start-hint" class="hint">Pick the first day of work. The date must not be in the past and must be within two years.</span>
+        <span class="hint"><input type="checkbox" id="start_flex"> Start immediately or flexible (no fixed date)</span></label>
       <label class="box">Work description <textarea name="work_description" rows="3"></textarea></label>
       <label class="box">Must-haves <textarea name="must_haves" rows="3"></textarea></label>
       <label class="box">Deal-breakers <textarea name="deal_breakers" rows="3"></textarea></label>
@@ -176,9 +178,36 @@
     result.className = isError ? "error" : "";
     result.textContent = text;
   }
+  // ---- start date check (the server checks again; this just tells the employer straight away) ----
+  const startInput = document.getElementById("start_date");
+  const startHint = document.getElementById("start-hint");
+  const flexBox = document.getElementById("start_flex");
+  const isoDay = (date) => date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+  const todayDate = new Date();
+  const farDate = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 730);
+  startInput.min = isoDay(todayDate);
+  startInput.max = isoDay(farDate);
+  // Returns a problem sentence, or "" when the date is fine (or not needed).
+  function startDateProblem() {
+    if (flexBox.checked || !startInput.value) return "";
+    if (startInput.value < isoDay(todayDate)) return "That start date is in the past. Please check the date.";
+    if (startInput.value > isoDay(farDate)) return "That start date is more than two years away. Please check the year.";
+    return "";
+  }
+  function showStartHint() {
+    const problem = startDateProblem();
+    startHint.className = problem ? "error" : "hint";
+    startHint.textContent = problem || "Pick the first day of work. The date must not be in the past and must be within two years.";
+  }
+  startInput.addEventListener("input", showStartHint);
+  flexBox.addEventListener("change", () => { startInput.disabled = flexBox.checked; showStartHint(); });
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const dateProblem = startDateProblem();
+    if (dateProblem) { showStartHint(); show(dateProblem, true); startInput.focus(); return; }
     const data = new FormData(form);
+    if (flexBox.checked) data.set("start_date", "flexible");   // a disabled input is not sent, so add the word ourselves
     // Only send weights the employer filled in; the server asks about the rest.
     const weights = {};
     document.querySelectorAll("#weights input[data-key]").forEach((input) => {

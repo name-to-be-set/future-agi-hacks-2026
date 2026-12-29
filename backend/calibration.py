@@ -11,6 +11,7 @@ from backend import audit, references, scorecard
 from backend.qualities import NUMERIC_QUALITIES
 from backend.redaction import redact
 from backend.scoring import run_scorer
+from backend.tracing import traced_step
 from db.database import delete_row, get_row, insert_row, list_rows
 
 MAX_SAMPLES = 5           # per role (3-5 samples keep the number of LLM calls small)
@@ -145,14 +146,15 @@ def run_calibration(conn: sqlite3.Connection, role_id: int) -> dict:
         raise CalibrationError("conflict", "Generate the scorecard first; the scorer needs it.")
     plan["references"] = references.by_quality(conn, role_id)  # the same yardstick the real scoring uses
     rows = []
-    for sample in samples:
-        for quality, human in sample["human_scores"].items():
-            evidence_row = {"id": sample["id"], "quote": sample["answer_text"], "turn_no": 1, "strength": "medium"}
-            items = run_scorer(plan, plan["title"], {quality: [evidence_row]})
-            item = items[0] if items else None
-            agent = item.score if item and item.score is not None else None
-            rows.append({"sample_id": sample["id"], "label": sample["label"], "quality": quality, "human": human,
-                         "agent": agent, "reason": (item.reason.strip() if item else "") or "Insufficient evidence"})
+    with traced_step("calibration_run", samples=len(samples)):
+        for sample in samples:
+            for quality, human in sample["human_scores"].items():
+                evidence_row = {"id": sample["id"], "quote": sample["answer_text"], "turn_no": 1, "strength": "medium"}
+                items = run_scorer(plan, plan["title"], {quality: [evidence_row]})
+                item = items[0] if items else None
+                agent = item.score if item and item.score is not None else None
+                rows.append({"sample_id": sample["id"], "label": sample["label"], "quality": quality, "human": human,
+                             "agent": agent, "reason": (item.reason.strip() if item else "") or "Insufficient evidence"})
     results = compute_results(rows)
     run_id = insert_row(conn, "calibration_runs", {"role_id": role_id, "results_json": json.dumps(results)})
     audit.record(conn, actor="agent", action="calibration_run", role_id=role_id, prompts=("score",),

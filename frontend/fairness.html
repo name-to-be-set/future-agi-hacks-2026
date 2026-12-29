@@ -38,6 +38,7 @@
 <script src="/app/common.js"></script>
 <script>
   const roleId = new URLSearchParams(location.search).get("role");
+  employerNav(roleId);
   const statusBox = document.getElementById("status");
   const percent = (value) => Math.round(value * 100) + "%";
   function render(data) {

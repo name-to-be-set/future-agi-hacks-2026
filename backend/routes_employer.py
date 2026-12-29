@@ -7,11 +7,11 @@ import sqlite3
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import ValidationError
 
-from backend import intake, links, realism, scorecard
+from backend import intake, links, realism, scorecard, stages
 from backend.deps import get_db, require_employer
 from backend.links import LinkError, create_link
 from backend.llm import LLMError
-from db.database import create_role, insert_row, update_row
+from db.database import create_role, insert_row, list_rows, update_row
 
 router = APIRouter(prefix="/employer", tags=["employer"], dependencies=[Depends(require_employer)])
 
@@ -64,7 +64,8 @@ def employer_intake(
         and files. Each is saved only when given.
     Output: {"status": "needs_info", "questions": [...]} if something important is missing
         (nothing is saved), else {"status": "ok", "role_id": n, "files": [...]}.
-    Errors: HTTP 400 with a readable message for bad files, weights or over-long fields.
+    Errors: HTTP 400 with a readable message for bad files, weights, over-long fields, or a start date that cannot be
+        read, is in the past or is more than two years away (start_date may also be "immediately" or "flexible").
     """
     fields = {
         "title": title, "work_description": work_description, "hours": hours,
@@ -80,6 +81,8 @@ def employer_intake(
         for name, value in fields.items():
             if len(value) > MAX_FIELD_CHARS:
                 raise intake.IntakeError(f"'{name}' is too long (limit {MAX_FIELD_CHARS} characters).")
+        # A wrong start date (in the past, a typo in the year, or unreadable) is refused before anything is saved.
+        fields["start_date"] = intake.clean_start_date(start_date)
         parsed_weights = intake.parse_weights(weights)
         extra = intake.parse_custom_fields(
             custom_fields, {k.lower() for k in fields} | {intake.REAL_TASK_KEY} | realism.RESERVED_KEYS, MAX_FIELD_CHARS)
@@ -137,6 +140,21 @@ def _need_role(conn: sqlite3.Connection, role_id: int) -> dict:
     if plan is None:
         raise HTTPException(status_code=404, detail="Role not found.")
     return plan
+
+
+@router.get("/roles")
+def list_roles(conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """All roles, newest first, for the "My roles" page.
+    Output: {"roles": [{id, title, approved, created_at, candidates (finished), counts per stage, slots, links}]}.
+    Holds no candidate names or text, only counts."""
+    roles = []
+    for role in reversed(list_rows(conn, "roles")):
+        counts = stages.counts(conn, role["id"])
+        roles.append({"id": role["id"], "title": role["title"], "approved": bool(role["approved"]),
+                      "created_at": role["created_at"], "candidates": sum(counts.values()), "counts": counts,
+                      "slots": len(list_rows(conn, "interview_slots", role_id=role["id"])),
+                      "links": len(list_rows(conn, "links", role_id=role["id"]))})
+    return {"roles": roles, "stage_labels": stages.STAGE_LABELS}
 
 
 @router.post("/generate/{role_id}")

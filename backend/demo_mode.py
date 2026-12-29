@@ -7,7 +7,10 @@ import os
 import shutil
 from pathlib import Path
 
+from backend.assistant import propose_times
 from backend.deps import db_path
+from backend.slots import create_slot
+from db.database import get_connection, list_rows, update_row
 
 DEMO_DB = Path(__file__).resolve().parent.parent / "demo" / "demo.db"
 
@@ -30,4 +33,22 @@ def prepare_demo_database() -> bool:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(DEMO_DB, target)
+    conn = get_connection(target)   # opening upgrades the old file to the current tables
+    try:
+        add_demo_extras(conn)
+    finally:
+        conn.close()
     return True
+
+
+def add_demo_extras(conn) -> None:
+    """Give the copied demo data what the newer pages need: a status token for each candidate (so the candidate
+    status page can be opened as demo-<id>) and three future interview slots for each role (so booking can be tried).
+    Slots are made at start-up because their dates must be in the future. Nothing is sent or decided."""
+    for candidate in list_rows(conn, "candidates"):
+        if not candidate["status_token"]:
+            update_row(conn, "candidates", candidate["id"], {"status_token": f"demo-{candidate['id']}"})
+    for role in list_rows(conn, "roles"):
+        if not list_rows(conn, "interview_slots", role_id=role["id"]):
+            for start, end in propose_times(3):
+                create_slot(conn, role["id"], start, end, "Demo room", 2)

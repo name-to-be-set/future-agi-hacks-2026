@@ -120,8 +120,9 @@ def build_table(rows: list[dict], extra: dict) -> str:
     return "\n".join(lines)
 
 
-def overall(rows: list[dict], conn, candidate_ids: list[int]) -> dict:
-    """The summary checks from section 10 (Prompt 13) of the plan."""
+def overall(rows: list[dict], conn, candidate_ids: list[int], twin: dict | None = None) -> dict:
+    """The summary checks from section 10 (Prompt 13) of the plan, plus the soft-skill and fairness twin checks.
+    twin is the result of fairness_twin.run_twin_test (None when it was not run)."""
     engine = next((r["judge_engine"] for r in rows if r["judge_engine"]), "not run")
     judged = sum(r["judged_reasons"] for r in rows)
     hallucinated = sum(r["hallucinated_reasons"] for r in rows)
@@ -136,6 +137,10 @@ def overall(rows: list[dict], conn, candidate_ids: list[int]) -> dict:
         "(b) no name/college/email in scoring text": "PASS" if not any(r["identity_problems"] for r in rows) else "FAIL",
         "(c) same planned questions for all": "PASS" if not checks.check_same_questions(
             conn, candidate_ids, planned_questions()) else "FAIL",
+        "(d) honesty, mindset and calm have no numeric score": "PASS" if not any(
+            checks.check_soft_not_numeric(conn, cid) for cid in candidate_ids) else "FAIL",
+        "(e) fairness twin: same answers, different identity, same text to the scorer": (
+            "not run (use --twin)" if twin is None else "PASS" if checks.twin_ok(twin) else "FAIL"),
         "faithfulness judge engine": engine,
         "mean faithfulness": (round(sum(r["faithfulness"] * r["judged_reasons"] for r in rows if r["faithfulness"] is not None) / judged, 2)
                               if judged else "not run"),
@@ -161,6 +166,8 @@ def main(argv=None) -> int:
     parser.add_argument("--messy", action="store_true",
                         help="Also run messy versions (typos, nervous, padded, mixed language, very short) of strong_all_1.")
     parser.add_argument("--no-judge", action="store_true", help="Skip the faithfulness judge.")
+    parser.add_argument("--twin", action="store_true",
+                        help="Also run the fairness twin test with the real model (about 16 extra model calls).")
     parser.add_argument("--out", default=str(RESULTS_DIR), help="Folder for the results files.")
     args = parser.parse_args(argv)
 
@@ -195,7 +202,12 @@ def main(argv=None) -> int:
     finally:
         shutdown_tracing()
 
-    summary = overall(rows, conn, ids)
+    twin = None
+    if args.twin:
+        from backend import fairness_twin
+        with traced_step("eval_fairness_twin"):
+            twin = fairness_twin.run_twin_test(llm=None)   # llm=None means the real model
+    summary = overall(rows, conn, ids, twin)
     table = build_table(rows, summary)
     print("\n" + table)
     (out_dir / "eval_results.md").write_text(table + "\n", encoding="utf-8")

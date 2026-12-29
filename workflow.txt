@@ -1,4 +1,4 @@
-PROJECT MAP (workflow.txt)
+﻿PROJECT MAP (workflow.txt)
 Kept up to date after every change. The full plan lives in MASTER_PLAN.txt.
 
 1. PROJECT OVERVIEW
@@ -86,10 +86,10 @@ tests/                       957 tests (last full run), all with fake LLM replie
   test_messages 22, test_evals 17, test_safety 11, test_pages 26, test_consent 9, test_audit 20, test_review 25, test_message_templates 18, test_verify_github 47, test_channel 18, test_adaptive 32, test_fairness 25, test_voluntary 35, test_documents 33, test_background_check 30, test_calibration 25, test_messy 15, test_realism 56, test_stages 18, test_references 17, test_candidate_qa 30, test_interview_settings 22, test_outcomes 21, test_failure_drills 8, test_abandoned 12, test_skip_and_language 36
 
 3. FRONTEND (page -> API calls)
-intake.html     -> POST /employer/intake (multipart: job fields, weights JSON, custom_fields JSON, files); links to brief.html
+intake.html     -> POST /employer/intake (multipart: job fields, weights JSON, custom_fields JSON, files); links to brief.html. Start date: type=date, checked in the page (not past, within 2 years, or "flexible") and again by intake.clean_start_date
 brief.html      -> GET/PUT /employer/brief/{id}, POST /employer/generate/{id}, POST /employer/approve/{id}, POST /employer/link/{id}
 interview.html  -> (after the interview: optional details form -> POST /interview/{token}/voluntary) (voice role: mic dictation, mic test and read-aloud with the browser SpeechRecognition/speechSynthesis; no audio is sent to the server; falls back to typing) (shows an AI badge and the notice from /info) GET /interview/{token}/info, POST /interview/{token}/consent|answer|resume|delete   (session key kept in localStorage)
-dashboard.html  -> GET /report/{role}, POST /decision/{candidate}
+dashboard.html  -> GET /report/{role}[?stage=] (stage filter + counts), POST /decision/{candidate}, POST /message/bulk/preview|send (bulk panel), POST /employer/assistant/{role}/chat, GET .../actions, POST /employer/assistant/actions/{id}/confirm|cancel
 candidate.html  -> GET /report/{role}/{cand}, POST /decision/{cand}, POST /report/{role}/{cand}/rescore|delete,
                    POST /message/{cand}/draft, PUT /message/item/{id}, POST /message/item/{id}/approve
 All employer pages send X-Employer-Token (from localStorage) through common.js. Pages are served at /app/<name>.
@@ -104,15 +104,32 @@ evals/messy.py              Builds messy versions of strong_all_1 (typos, nervou
                 (also sends the optional real_task textarea)
 frontend/calibration.html  Calibration page (calibration.html?role=ID): add sample answers with your score, run the scorer, see the gap. Linked from brief.html
 frontend/outcomes.html     Outcomes page (outcomes.html?role=ID): agent scores next to how hires went, rank correlation, verdict. Linked from dashboard.html
-backend/calibration.py       Employer calibration: add_sample (redacted), run_calibration (reuses scoring.run_scorer, no checker), report (gap, verdict too_few|close|some_gap|far). Never touches real candidates
+backend/calibration.py       Employer calibration (3-5 samples, human scores per numeric quality): add_sample (redacted), run_calibration (reuses scoring.run_scorer, no checker; saves a calibration_runs row), compute_results (gap, mean abs gap, share within one point, "no score" never zero), latest_results. Never touches real candidates
 backend/realism.py           Optional per-role settings saved in conditions_json: seniority (fresher|junior|senior), scenario_twist (becomes the last MULTITASK question), materials (text shown to the candidate). clean_* checks, add_twist, settings_for_role, seniority_hint
                              also interview_language (a language name; questions written and answered in it; default English): clean_interview_language, language_for_role; twist_question/add_twist use the employer's own words when a language is set
                              also candidate_qa ("1" = on, default off), interview_minutes (10-60, default 30), must_have_qualities; minutes_for_role, candidate_qa_enabled
-backend/stages.py            Visible stages: current_stage (interview, employer_review, shortlisted, conversation, offer, closed) and set_stage (a person records conversation then offer; only after a shortlist decision; a newer decision resets). Sends nothing
+backend/stages.py            The six stages (interviewed, in_review, shortlisted, physical_interview, offer, closed) in candidates.stage. move_stage (the ONLY writer; audited), follow_decision (a recorded decision moves the stage), counts. Only routes_report.py calls move_stage (tested). Sends nothing
 backend/candidate_qa.py       Candidate "ask us anything": fixed code lookup (no LLM) over the intake fields pay_range, hours, location, start_date; anything else -> "I don't know. Please ask the employer." Question is not stored
 backend/outcomes.py            Outcomes comparison: record(candidate, good|mixed|poor; only at stage offer), rank_correlation (Spearman, ties averaged), report (verdict too_few|agrees|weak|does_not_agree; needs 5 scored hires). Changes no score or decision
 backend/references.py        Employer reference answers: one strong and one weak example per quality (set/remove/list/by_quality). Redacted. Shown to the scorer as a yardstick only
-backend/routes_calibration.py /calibration: samples add/delete, run, report   [employer token]
+backend/routes_calibration.py /employer/calibration: samples add/list/delete, run, results, references   [employer token]
+backend/fairness_twin.py     Internal fairness twin test: same answers, two identities; python -m backend.fairness_twin [--real]; table in evals/results/fairness_twin.md
+backend/identity.py          The only reader/writer of candidate_identity (name, contact, original resume)
+backend/candidate_portal.py  Candidate status portal logic: status timeline, own summary after a human decision, review/accommodation requests
+backend/routes_candidate.py  /candidate/{token}/status|summary|request-review|slots|book/{slot}   [candidate status token, no employer token]
+backend/slots.py             Interview slots: create_slot (date checks), list_slots (blind labels), slots_for_candidate, book (atomic seat, shortlisted only, makes a confirmation DRAFT)
+backend/routes_slots.py      /employer/slots/{role}: publish, list   [employer token]
+backend/bulk_messages.py     Bulk template messages: preview (filled merge fields, exclusions, count, hash), send (needs exact count + unchanged preview); rejected excluded unless override
+backend/assistant.py         Employer assistant: read tools open, write tools = pending proposals, confirm/cancel by the employer. The model sees only the employer's words. No decide/send/move code (tested)
+backend/routes_assistant.py  /employer/assistant/{role}/chat|actions, /actions/{id}/confirm|cancel   [employer token]
+backend/privacy.py           Retention days per role, expired_candidates, purge_expired (exact count); audited
+backend/routes_privacy.py    /employer/privacy/{role}, PUT .../retention, POST .../purge   [employer token]
+prompts/assistant.txt        Prompt for the assistant's tool choice
+templates/scheduling.txt, templates/reminder.txt   Fixed text for interview confirmation and reminder
+frontend/candidate_status.html  Candidate status page (token in the address): confirmation, timeline, requests, inbox, summary
+frontend/roles.html          Employer home ("My roles"): every role with approval status, stage counts, and buttons: brief/approve, create interview link, candidates and scorecards, interview times, calibration, review queue. GET /employer/roles, POST /employer/link/{id}
+frontend/common.js           also employerNav(roleId): the navigation bar of the employer pages (never on candidate pages)
+frontend/slots.html          Interview times: employer (?role=) publishes and sees bookings; candidate (?token=) books
 GET  /                                    redirect to /app/index.html (so the bare server address opens the app)   main.py
 HEAD /                                    plain 200, empty body (no redirect, because some uptime monitors count a redirect as down)   main.py
 POST /employer/intake                     multipart form (+ channel "text"|"voice", default text, else 400; + physical_requirement, optional text up to 500 characters) (+ optional custom_fields JSON [{name,value}], saved in conditions_json) + files -> {status:needs_info,questions} or {status:ok,role_id,files}   routes_employer.py / intake.py
@@ -149,7 +166,18 @@ POST /decision/{candidate_id}             {decision: shortlist|ask_more|reject, 
 POST /message/{candidate_id}/draft        {kind: thank_you|shortlist|not_selected|schedule, details?} -> draft; 409 until the matching decision exists. shortlist/not_selected use templates/ and score evidence only (never flags)
 GET  /message/{candidate_id}              -> messages
 PUT  /message/item/{message_id}           {body} -> message (back to draft)
-POST /message/item/{message_id}/approve   -> message approved (the app has NO send route)
+POST /message/item/{message_id}/approve   {by_human?} -> message approved, approved_by saved (not sent yet)
+POST /message/{candidate_id}/send         {message_id, by_human?} -> status sent + sent_at, shown in the candidate's inbox; 409 unless approved and the decision rule still holds. No email is sent
+POST /message/bulk/preview                {role_id, candidate_ids[], kind shortlist|not_selected|schedule|reminder, include_rejected?} -> {recipients[], excluded[], recipient_count, preview_hash}
+POST /message/bulk/send                   preview request + {confirm_count, preview_hash, by_human} -> {sent[], count}; 400 wrong count, 409 preview changed
+GET  /message/templates/{role_id}         -> 4 templates + merge fields;  PUT /message/templates/{role_id}/{type} {subject, body}
+POST /employer/candidate/{id}/stage       {stage, by_human?} -> {candidate_id, from, to, stage_label}; 400/404/409; audited (replaces the old /report/{role}/{cand}/stage)
+GET  /employer/roles                      -> {roles:[{id,title,approved,created_at,candidates,counts per stage,slots,links}], stage_labels}; counts only, no names   routes_employer.py
+GET  /report/{role_id}?stage=             adds counts per stage and stage_labels; ?stage filters
+POST /employer/slots/{role}  GET /employer/slots/{role}   publish / list slots
+POST /employer/calibration/{role}/samples  GET .../samples  DELETE .../samples/{id}  POST .../run  GET .../results   calibration
+POST /employer/assistant/{role}/chat  GET .../actions  POST /employer/assistant/actions/{id}/confirm|cancel   assistant
+GET/PUT/POST /employer/privacy/{role}[/retention|/purge]   retention
 Access: /employer, /report, /decision, /message need X-Employer-Token == EMPLOYER_TOKEN; with no token set, only local requests are allowed.
 
 5. API LIST
@@ -168,7 +196,7 @@ evidence(id,candidate_id,quality,quote,turn_no,strength)                        
 scores(id,candidate_id,quality,score,confidence,reason,checker_status,evidence_ids,checker_note)   scoring writes, report reads. score NULL = INSUFFICIENT EVIDENCE
 flags(id,candidate_id,type,note)                                                    consistency, interview (instruction_attempt). note is JSON
 decisions(id,candidate_id,decision,by_human,time)                                   POST /decision
-messages(id,candidate_id,kind,body,status,created_at)                               messages. status draft|approved
+messages(id,candidate_id,kind,body,status,created_at,approved_by,sent_at)   messages.py, bulk_messages.py. kind thank_you|shortlist|not_selected|schedule|feedback|reminder; status draft|approved|sent. Candidate inbox shows only sent
 verifications(id,candidate_id,source,status,summary_json,claims_json,checked_at)
                                                                                      verify_github.py writes (after the interview, background; or POST .../verification); GET .../verification reads. Never read by scoring. Deleted with the candidate.
 review_items(id,role_id,candidate_id,reasons_json,status open|closed,decision_id,close_reason,created_at,closed_at)
@@ -184,8 +212,8 @@ fairness_snapshots(id,role_id,n,stats_json,created_at)
 audit_log(id,role_id,candidate_id,actor,actor_label,action,model,prompt_version,inputs_hash,output_json,created_at)
                                                                                      audit.py writes (scoring, consistency, decision, message approve, both delete paths); GET /report/{role}/audit reads.
                                                                                      NO foreign keys, so deleting a candidate keeps it. Triggers block UPDATE and DELETE. Holds ids, scores, hashes only.
-PHASE 1 ADDITIONS (db/database.py; no code reads or writes these yet, so they are "not connected yet"):
-  candidates.stage        interviewed|in_review|shortlisted|physical_interview|offer|closed, default interviewed (CANDIDATE_STAGES). Old candidate_stages table still used until Phase 7.
+PHASE 1 ADDITIONS (db/database.py); all of these are now connected (see the PHASES 3-12 notes):
+  candidates.stage        interviewed|in_review|shortlisted|physical_interview|offer|closed, default interviewed (CANDIDATE_STAGES). stages.py is the only writer. The old candidate_stages table was migrated into this column and dropped.
   audit_log.entity_type, entity_id, detail_json      extra columns, table stays append-only (existing audit.py ignores them for now)
   messages.approved_by, sent_at                      status CHECK is still draft|approved only ("sent" comes in Phase 9)
   roles.retention_days                               NULL = keep until deleted (used in Phase 9)
@@ -194,6 +222,29 @@ PHASE 1 ADDITIONS (db/database.py; no code reads or writes these yet, so they ar
   interview_bookings(id,slot_id,candidate_id,status booked|cancelled,created_at)   not connected yet (Phase 8)
   message_templates(id,role_id,type shortlist|not_selected|scheduling|reminder,subject,body)   not connected yet (Phase 9)
   NOTE: existing calibration_samples is per quality (quality, human_score, agent_score). Your spec shape (label, human_scores_json) is NOT done yet; it will be reworked in Phase 4.
+PHASES 3-6 (this build)
+  calibration_samples(id,role_id,label,answer_text,human_scores_json,created_at)   REPLACED the per-quality shape (old rows converted on open). calibration.py writes. Deleted with the role.
+  calibration_runs(id,role_id,results_json,created_at)                              calibration.run_calibration writes, latest_results reads. Never read by real-candidate code.
+  review_requests(id,candidate_id,kind human_review|accommodation,note,status open|handled,created_at)   candidate_portal.request_review writes; candidate report reads. Deleted with the candidate.
+  candidates.status_token (unique)   private token issued at consent (interview.start_interview); also in every interview view as status_token.
+  SOFT QUALITIES (honesty, mindset, calm) have NO score rows any more: scoring.soft_summaries() computes sufficient|partial|insufficient from valid evidence quotes. qualities.py: SOFT_QUALITIES, NUMERIC_QUALITIES.
+  summarize(): final uses numeric qualities only; coverage = share of scorecard weight with a numeric score or soft evidence (sufficient/partial). scoring.load_summary() is used by report, review, outcomes.
+Phase 3: backend/fairness_twin.py (python -m backend.fairness_twin [--real]) -> evals/results/fairness_twin.md; tests/test_fairness_twin.py; tests/test_identity.py has the "identity never reaches the scorer" test.
+Phase 4 endpoints (employer token): POST/GET /employer/calibration/{role}/samples, DELETE .../samples/{id}, POST .../run, GET .../results, GET .../references, PUT .../reference, DELETE .../reference/{quality}/{level}   routes_calibration.py. Page: frontend/calibration.html.
+Phase 5: GET /report/{role}/{candidate} now also returns soft_skills, ask_about, candidate_requests, coverage. Page: frontend/candidate.html.
+Phase 6 endpoints (candidate status token, no employer token): GET /candidate/{token}/status, GET /candidate/{token}/summary (409 until a human decided), POST /candidate/{token}/request-review {kind,note}   routes_candidate.py / candidate_portal.py. Page: frontend/candidate_status.html (linked from interview.html after the last answer).
+  Timeline: under_review, shortlisted, physical_interview, not_selected, closed (from candidates.stage + latest human decision). Candidates never see scores, ranks, flags, other candidates or employer notes.
+PHASES 7-12 (this build)
+  audit_log gained entity_type, entity_id, detail_json (audit.record(entity_type=, entity_id=, detail=)); detail follows the same "ids and identifier-like text only" rule. New actions: stage_change, scorecard_view, slot_published, slot_booked, message_approved/sent, bulk_send, retention_set, data_deleted, assistant_tool/proposal/confirmed/cancelled, candidate_request.
+  assistant_actions(id,role_id,tool,args_json,status pending|confirmed|cancelled|failed,result_json,decided_by,created_at,decided_at)   assistant.py; ids and settings only; deleted with the role
+  roles.retention_days   privacy.py. Consent notice version is now 2026-01-v3 (says the employer may set a retention period).
+  Stage flow: candidate.html buttons / POST /decision -> stages.move_stage -> candidates.stage + audit. Candidate portal reads candidates.stage + decisions.
+  Slot flow: employer slots.html?role -> POST /employer/slots/{role} -> interview_slots; shortlisted candidate slots.html?token -> POST /candidate/{token}/book/{slot} -> interview_bookings (+1 booked_count in one UPDATE) + confirmation DRAFT message (not sent).
+  Message flow: draft (template or LLM) -> approve (approved_by) -> send (sent_at, appears in the candidate inbox). Bulk: preview -> confirm count + hash -> each message approved, sent, audited.
+  Assistant flow: dashboard chat -> LLM sees ONLY the employer's text -> read tool runs; write tool saves a pending assistant_actions row -> employer Confirm -> draft created / slots published. No tool can decide, send or move.
+  Evals: evals/checks.py check_soft_not_numeric, twin_ok; run_evals --twin. Tracing steps: calibration_run, assistant_chat, eval_fairness_twin.
+  Demo mode: backend/demo_mode.py add_demo_extras gives each demo candidate a status token demo-<id> and three future slots per role.
+  NOT verified: any page in a real browser; the assistant and the fairness twin with the real model; the evals after the soft-skill change (re-run them).
 All child rows are deleted with their candidate or role (ON DELETE CASCADE), except audit_log. Old database files get new columns through _migrate().
 Files: uploads/<role_id>/ (employer files only; candidate photos are never used).
 
@@ -231,7 +282,7 @@ GitHub: public REST API https://api.github.com (verify_github.py), optional GITH
 Settings (.env, names only): ENABLE_DOCUMENTS, ENABLE_BACKGROUND_CHECK, BACKGROUND_PROVIDER, ENABLE_FAIRNESS, ENABLE_ADAPTIVE, REVIEW_SCORE_THRESHOLD, RESPONSE_TIMELINE_DAYS, ENABLE_VERIFICATION, GITHUB_TOKEN, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, EMPLOYER_TOKEN, FI_API_KEY, FI_SECRET_KEY, FI_PROJECT_NAME, FI_TRACING, DEMO_MODE, HIRING_DB_PATH.
 Future AGI tracing (traceAI-openai, fi-instrumentation-otel): optional, only with both FI keys. Not verified against a live Future AGI account.
 ai-evaluation: does not install on Python 3.14 (litellm -> fastuuid). evals/judge.py tries it and falls back to a local LLM judge. The fallback is what ran.
-Email/calendar: not used. The app never sends messages.
+Email/calendar: not used. "Send" = the message appears in the candidate's status-page inbox after a person approved it. No mail service is configured.
 
 9. HOW TO RUN AND TEST
 Setup:  python -m venv .venv ; .venv\Scripts\Activate.ps1 ; pip install -r requirements.txt ; copy .env.example .env  (then fill .env)
@@ -242,6 +293,8 @@ Demo:   set DEMO_MODE=1 (starts from demo/demo.db when no database exists)
 Deploy: render.yaml (see README). Set EMPLOYER_TOKEN before exposing anything.
 
 10. LAST UPDATED
+26 Dec 2026: Phases 7-12 (stages + audit, slots, messaging + bulk, assistant, privacy, start-date check, tracing/evals, README, demo mode). See the PHASES 7-12 note in section 6.
+26 Dec 2026: Phases 3-6 (fairness twin, calibration rebuild, soft-skill evidence summaries, candidate status portal). 1031 tests pass.
 26 Dec 2026: Phase 2 (identity separation): new candidate_identity table + backend/identity.py; name, contact and original resume moved out of candidates (old files migrate on open). tests/test_identity.py (9 tests, incl. identity never reaches the scorer; checked it fails when the guard is broken). 12 older test files updated to use save_identity.
 26 Dec 2026: Phase 1 (database additions, additive migration only). 954 tests pass (945 before + 9 new in tests/test_schema_additions.py).
 19 Dec 2026: Added frontend/style.css and a common page frame (checked in Edge screenshots). Prompts 0-15 built. 333 tests pass. Three real eval runs (see README and evals/results). One real HTTP end-to-end run.
@@ -253,10 +306,10 @@ Not verified: pages in a real browser, Future AGI dashboard, Render deploy, pict
                                           + skip? (true = "I can't answer this question": saves "(no answer)", adds a no_answer flag with the question, moves on, no LLM call; 400 with retry, 503 while a saved answer waits for retry, 409 when finished). A network or provider error never creates a no_answer flag.
                                           kind feedback = "what we saw" note for anyone scored (409 until status scored), no decision needed; templates/feedback.txt; strengths as quotes plus qualities with less evidence; no scores, ranks, flags or timeline sentence; still a draft that the employer approves
 POST /interview/{token}/ask               [role setting candidate_qa else 404] {session_key, question (1-300 chars)} -> {answer, topics, known}; 400 empty/long, 403 bad session; nothing stored or logged   routes_interview.py / candidate_qa.py
-candidate_stages(id,candidate_id,stage conversation|offer,decision_id,by_human,time)   stages.py writes; GET report reads; deleted with the candidate; audit row stage_set
+(candidate_stages table: REMOVED in phase 7; old files are migrated into candidates.stage when opened)
 reference_answers(id,role_id,quality,level strong|weak,answer_text,created_at, UNIQUE role+quality+level)   references.py writes; scoring.score_candidate and calibration read; deleted with the role
 candidate_outcomes(id,candidate_id UNIQUE,outcome good|mixed|poor,by_human,updated_at)   outcomes.py writes/reads; deleted with the candidate; audit row outcome_recorded
-POST /report/{role_id}/{candidate_id}/stage     {stage: conversation|offer, by_human?} -> {candidate_id, stage, stage_label}; 400 unknown stage, 404, 409 not shortlisted or out of order   routes_report.py / stages.py
+(old route POST /report/{role}/{cand}/stage: REMOVED; use POST /employer/candidate/{id}/stage)
                                           (GET /report/{role} rows and GET /report/{role}/{candidate} now also carry "stage" and "stage_label")
 GET  /report/{role_id}/outcomes          -> {hires:[{candidate_id,label,final_percent,outcome}], n_hires, n_compared, rank_correlation, mean_score_by_outcome, verdict, min_hires, note}; 404   routes_report.py / outcomes.py (declared before the candidate route)
 POST /report/{role_id}/{candidate_id}/outcome   {outcome good|mixed|poor, by_human?} -> {candidate_id, outcome}; 400 unknown outcome, 404, 409 unless stage is offer
@@ -273,7 +326,7 @@ Messy evals: run_evals --messy (e.g. --only strong_all_1 --messy = 6 candidates)
 Calibrate: brief.html link -> calibration.html -> POST /calibration/{role}/samples (redact, save) -> POST .../run -> calibration.run_calibration -> scoring.run_scorer per sample -> agent_score saved -> report() gap and verdict. Optional, off the main flow; real candidate scores are never changed.
 Realism:   intake.html (seniority, scenario_twist, materials) -> POST /employer/intake -> realism.clean_* -> conditions_json. Brief: scorecard.generate_for_role appends the twist question to MULTITASK in code (not by the model); the generate_brief prompt writes skill questions about the materials. Interview: interview.view() returns materials -> interview.html shows a "Reading material" box; make_followup adds realism.seniority_hint to the follow-up prompt; adaptive.choose_level(strengths, seniority) (senior: always harder, fresher: harder only after a strong quote). Scoring is NOT changed by seniority.
 Must-haves: intake.html checkbox per quality -> must_have_qualities -> conditions_json -> review.evaluate adds must_have_missing / must_have_low reasons -> review queue (reviews.html shows them). A person decides; nothing is rejected.
-Stages:   dashboard.html column + candidate.html buttons -> POST /report/{role}/{cand}/stage -> stages.set_stage -> candidate_stages + audit. Stage text comes from stages.current_stage.
+Stages:   candidate.html stage buttons -> POST /employer/candidate/{id}/stage -> stages.move_stage -> candidates.stage + audit_log (stage_change, detail from/to/via). A recorded decision also moves the stage (stages.follow_decision).
 References: calibration.html card -> PUT /calibration/{role}/reference -> reference_answers -> scoring.score_candidate puts plan["references"] into each scorer payload as reference_examples (prompts/score.txt says: yardstick only, never cite)
 Candidate Q&A: intake checkbox candidate_qa -> conditions_json -> interview view carries qa_enabled -> interview.html box -> POST /interview/{token}/ask -> candidate_qa.answer (regex topic match, reads conditions_json only).
 Length:   intake interview_minutes -> realism.minutes_for_role -> /info "minutes", view "minutes_left", and the deadline in interview._advance. Old constant INTERVIEW_MINUTES (30) stays as the default.
@@ -283,7 +336,7 @@ Outcomes: candidate.html (stage offer) buttons -> POST .../outcome -> candidate_
 Drills:   tests/test_failure_drills.py (scorer, checker, consistency outage, timeout, mid-scoring stop, brief outage) and tests/test_abandoned.py (walk-away, return, long outage during an interview).
 Unanswered: interview.html "I can't answer this question" (or two empty sends) -> handle_answer(skip=True) -> interview._record_no_answer -> turn "(no answer)" + flag no_answer -> candidate.html shows it under "Please ask about this"; review.evaluate adds reason unanswered:<n> (any n >= 1) -> review queue. No score is set to 0: that quality has no evidence. Network/provider errors (LLMError, or no reply in the browser) are never counted; interview.html asks the server what it has (resume) before re-sending so an answer is neither lost nor doubled.
 Language: intake interview_language -> conditions_json -> generate_brief prompt writes the questions in it; extract_evidence and the scorer get answer_language (quotes stay word for word, reasons in English); make_followup asks in it; the English adaptive bank is skipped; candidate.html warns that blind screening was built for English.
-calibration_samples(id,role_id,quality,answer_text,human_score,agent_score,agent_reason,scored,created_at)  calibration.py writes/reads; text is redacted; deleted with the role; audit row calibration_run (numbers only)
+(calibration_samples: see the PHASES 3-6 note above for the current shape; run results are in calibration_runs)
 GET  /calibration/{role_id}              -> {samples:[{id,quality,answer,human_score,agent_score,agent_reason,scored,gap}], n_samples, n_compared, min_for_verdict, mean_abs_gap, mean_signed_gap (agent minus human), within_half, by_quality, verdict, note}; 404 no role   routes_calibration.py / calibration.py
 PUT  /calibration/{role_id}/reference      {quality, level strong|weak, answer} -> saved reference (replaces the same quality+level); 400 bad input, 404 no role     routes_calibration.py / references.py
 DELETE /calibration/{role_id}/reference/{quality}/{level} -> {deleted:true}; 404

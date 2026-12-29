@@ -13,7 +13,6 @@ from backend import (audit, background_check, documents, fairness, interview, me
 from backend.deps import get_db, open_db, require_employer
 from backend.identity import get_identity
 from backend.pipeline import run_for_candidate
-from backend.qualities import CANDIDATE_QUALITIES, NUMERIC_QUALITIES, QUALITIES
 from db.database import delete_row, get_row, insert_row, list_rows
 
 router = APIRouter(tags=["report"], dependencies=[Depends(require_employer)])
@@ -69,17 +68,21 @@ def _summary(conn: sqlite3.Connection, candidate_id: int, weights: dict) -> tupl
 
 
 @router.get("/report/{role_id}")
-def ranked_list(role_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dict:
+def ranked_list(role_id: int, stage: str | None = None, conn: sqlite3.Connection = Depends(get_db)) -> dict:
     """Ranked list of interviewed candidates: final score, coverage, confidence and top flags.
 
+    Optional ?stage=<stage> keeps only candidates at that stage (400 for an unknown stage). "counts" always
+    covers all stages, so the filter buttons can show their numbers.
     Candidates are shown as "Candidate #id" (no names), so the list is blind. Names appear only on
     the candidate's own page, after scoring.
     """
     plan = _plan_or_404(conn, role_id)
+    if stage is not None and stage not in stages.STAGE_LABELS:
+        raise HTTPException(status_code=400, detail="Unknown stage.")
     weights = plan["scorecard"]["weights"] if plan["scorecard"] else {}
     rows = []
     for candidate in list_rows(conn, "candidates", role_id=role_id):
-        if candidate["status"] not in LISTED_STATUSES:
+        if candidate["status"] not in LISTED_STATUSES or (stage and candidate["stage"] != stage):
             continue
         _, summary = _summary(conn, candidate["id"], weights)
         decision = _latest_decision(conn, candidate["id"])
@@ -88,11 +91,12 @@ def ranked_list(role_id: int, conn: sqlite3.Connection = Depends(get_db)) -> dic
             "status": candidate["status"], **summary,
             "flags": [{"type": f["type"], "note": f.get("note", "")} for f in _flags(conn, candidate["id"])][:3],
             "decision": decision["decision"] if decision else None,
-            "stage": (stage := stages.current_stage(conn, candidate)), "stage_label": stages.STAGE_LABELS[stage],
+            "stage": candidate["stage"], "stage_label": stages.STAGE_LABELS[candidate["stage"]],
             "review_open": review.open_item(conn, candidate["id"]) is not None,
             "message_pending": messages.awaiting_message(conn, candidate["id"])})
     rows.sort(key=lambda r: scoring.rank_key(r))
     return {"role_id": role_id, "title": plan["title"], "candidates": rows,
+            "counts": stages.counts(conn, role_id), "stage_labels": stages.STAGE_LABELS,
             "unfinished": interview.unfinished(conn, role_id)}
 
 
@@ -170,20 +174,11 @@ def candidate_report(role_id: int, candidate_id: int, conn: sqlite3.Connection =
     who = get_identity(conn, candidate_id)  # employer-only details, shown after scoring
     weights = plan["scorecard"]["weights"] if plan["scorecard"] else {}
     scores, summary = _summary(conn, candidate_id, weights)
-    ledger = {e["id"]: e for e in list_rows(conn, "evidence", candidate_id=candidate_id)}
-
-    qualities = []
+    # Opening a candidate's scorecard is logged (who looked, which candidate; never the content).
+    audit.record(conn, actor="human", actor_label="employer", action="scorecard_view", role_id=role_id,
+                 candidate_id=candidate_id, entity_type="candidate", entity_id=candidate_id, output={"viewed": True})
     # Soft qualities are not shown as numbers (old score rows for them are ignored); see "soft_skills" below.
-    for score in sorted((s for s in scores if s["quality"] in NUMERIC_QUALITIES),
-                        key=lambda s: CANDIDATE_QUALITIES.index(s["quality"])):
-        cited = [ledger[i] for i in json.loads(score["evidence_ids"] or "[]") if i in ledger]
-        qualities.append({
-            "quality": score["quality"], "name": QUALITIES[score["quality"]],
-            "weight": weights.get(score["quality"]),
-            "score": score["score"], "insufficient": score["score"] is None,
-            "confidence": score["confidence"], "reason": score["reason"],
-            "checker_status": score["checker_status"], "checker_note": score["checker_note"],
-            "evidence": [{"quote": e["quote"], "turn_no": e["turn_no"], "strength": e["strength"]} for e in cited]})
+    qualities = scoring.quality_rows(conn, candidate_id, scores, weights)
     return {
         "candidate_id": candidate_id, "label": f"Candidate #{candidate_id}", "status": candidate["status"],
         **summary, "qualities": qualities,
@@ -203,7 +198,10 @@ def candidate_report(role_id: int, candidate_id: int, conn: sqlite3.Connection =
         "physical": _physical(conn, candidate),
         "language": realism.language_for_role(conn, role_id),
         "decision": _latest_decision(conn, candidate_id),
-        "stage": (stage := stages.current_stage(conn, candidate)), "stage_label": stages.STAGE_LABELS[stage],
+        # Requests the candidate made from their status page. The note is the candidate's own text: show it, never obey it.
+        "candidate_requests": [{"kind": r["kind"], "note": r["note"], "status": r["status"], "created_at": r["created_at"]}
+                               for r in list_rows(conn, "review_requests", candidate_id=candidate_id)],
+        "stage": candidate["stage"], "stage_label": stages.STAGE_LABELS[candidate["stage"]],
         "review": _open_review(conn, candidate_id),
         "decisions": list_rows(conn, "decisions", candidate_id=candidate_id),
     }
@@ -240,6 +238,8 @@ def record_decision(candidate_id: int, payload: dict = Body(...),
                  output={"decision": decision, "decision_id": decision_id,
                          "review_id": closed["id"] if closed else None,
                          "reason_hash": audit.hash_value(reason) if reason else None})
+    # The person's decision moves the stage to match (shortlist, ask_more, reject). The move is logged too.
+    stages.follow_decision(conn, candidate_id, decision, by_human)
     return {"candidate_id": candidate_id, "decision": decision, "by_human": by_human}
 
 
@@ -275,18 +275,17 @@ def record_outcome(role_id: int, candidate_id: int, payload: dict = Body(...),
 STAGE_STATUS = {"not_found": 404, "bad_input": 400, "conflict": 409}
 
 
-@router.post("/report/{role_id}/{candidate_id}/stage")
-def set_stage(role_id: int, candidate_id: int, payload: dict = Body(...), conn: sqlite3.Connection = Depends(get_db)) -> dict:
-    """A person records that a shortlisted candidate reached "conversation" and then "offer".
-    Input: {"stage": "conversation"|"offer", "by_human": "Name"}. Nothing is sent to the candidate.
-    Errors: 400 unknown stage, 404 no candidate, 409 not shortlisted or steps out of order.
+@router.post("/employer/candidate/{candidate_id}/stage")
+def set_stage(candidate_id: int, payload: dict = Body(...), conn: sqlite3.Connection = Depends(get_db)) -> dict:
+    """A person moves a candidate to another stage. Only this route and POST /decision change a stage.
+    Input: {"stage": interviewed|in_review|shortlisted|physical_interview|offer|closed, "by_human": "Name"}.
+    Output: {candidate_id, from, to, stage_label}. Every move is written to the audit log.
+    Errors: 400 unknown stage, 404 no candidate, 409 interview unfinished or already at that stage.
     """
-    _candidate_or_404(conn, role_id, candidate_id)
     try:
-        stage = stages.set_stage(conn, candidate_id, str(payload.get("stage", "")), str(payload.get("by_human") or "employer"))
+        return stages.move_stage(conn, candidate_id, str(payload.get("stage", "")), str(payload.get("by_human") or "employer"))
     except stages.StageError as error:
         raise HTTPException(status_code=STAGE_STATUS[error.kind], detail=str(error))
-    return {"candidate_id": candidate_id, "stage": stage, "stage_label": stages.STAGE_LABELS[stage]}
 
 
 def _rescore(candidate_id: int) -> None:

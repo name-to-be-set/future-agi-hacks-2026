@@ -1,4 +1,4 @@
-# test_audit.py
+﻿# test_audit.py
 # Tests the append-only audit log: writing rows, refusing free text, blocking UPDATE and DELETE,
 # the hooks in scoring/decision/message approval/deletion, and that rows survive "delete my data".
 # It exists because the log is the proof of what the AI did, so it must never hold a candidate's words.
@@ -155,7 +155,7 @@ def test_employer_delete_keeps_the_log_and_adds_a_deletion_row(client, conn, rol
     client.post(f"/decision/{candidate}", json={"decision": "ask_more", "by_human": "Ravi"})
     assert client.post(f"/report/{role_id}/{candidate}/delete").status_code == 200
     actions = [r["action"] for r in list_rows(conn, "audit_log")]
-    assert actions == ["decision", "data_deleted"]
+    assert actions == ["decision", "stage_change", "data_deleted"]  # the decision also moved the stage
     assert list_rows(conn, "candidates") == []
 
 
@@ -166,9 +166,9 @@ def test_audit_route_lists_entries_and_filters(client, conn, role_id):
     client.post(f"/decision/{first}", json={"decision": "shortlist", "by_human": "Ravi"})
     client.post(f"/decision/{second}", json={"decision": "reject", "by_human": "Ravi"})
     everything = client.get(f"/report/{role_id}/audit").json()
-    assert everything["role_id"] == role_id and len(everything["entries"]) == 2
+    assert everything["role_id"] == role_id and len(everything["entries"]) == 4  # 2 decisions + 2 stage changes
     one = client.get(f"/report/{role_id}/audit?candidate_id={first}").json()
-    assert [e["candidate_id"] for e in one["entries"]] == [first]
+    assert {e["candidate_id"] for e in one["entries"]} == {first} and len(one["entries"]) == 2
 
 
 def test_audit_route_unknown_role_is_404(client):
@@ -177,3 +177,5 @@ def test_audit_route_unknown_role_is_404(client):
 
 def test_audit_route_is_not_mistaken_for_a_candidate_id(client, role_id):
     assert client.get(f"/report/{role_id}/audit").status_code == 200
+
+

@@ -1,0 +1,109 @@
+<!-- slots.html
+     One page for physical interview scheduling.
+     Employer: slots.html?role=<id> lists the slots, shows who booked, and publishes new slots.
+     Candidate: slots.html?token=<status token> shows free times and lets a shortlisted candidate pick one.
+     It exists so scheduling is simple and fair. Booking never moves a stage and sends nothing. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview times</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%23101a33%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%277%27 fill=%27%23f2b134%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><span class="brand">AI Hiring Agent</span><span class="topbar-tag">Evidence first. A person decides.</span></div></header>
+<main class="page narrow">
+  <h1>Interview times</h1>
+  <p id="status" class="note">Loading...</p>
+
+  <section id="employer" hidden>
+    <div class="card">
+      <h3>Publish a time</h3>
+      <p class="hint">Check the date carefully: times in the past are refused. Each slot has a capacity, and a slot can never be booked beyond it.</p>
+      <label>Start <input type="datetime-local" id="start"></label>
+      <label>End <input type="datetime-local" id="end"></label>
+      <label>Location <input type="text" id="location" maxlength="200" placeholder="Room, address or video link"></label>
+      <label>How many candidates fit <input type="number" id="capacity" min="1" max="50" value="1"></label>
+      <p><button id="publish">Publish slot</button></p>
+    </div>
+    <h2>Published times</h2>
+    <div id="slot-list"></div>
+  </section>
+
+  <section id="candidate" hidden>
+    <p id="reason" class="hint"></p>
+    <div id="mine" class="card" hidden></div>
+    <div id="free"></div>
+    <p><a id="back" href="#">Back to my status</a></p>
+  </section>
+</main>
+<script src="/app/common.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const roleId = params.get("role");
+  if (roleId) employerNav(roleId);   // employers only; candidates open this page with ?token=
+  const token = params.get("token");
+  const el = (id) => document.getElementById(id);
+  const say = (text, bad) => { el("status").className = bad ? "error" : "note"; el("status").textContent = text; };
+  const when = (slot) => slot.start_time.replace("T", " ") + " to " + slot.end_time.slice(11) + (slot.location ? " at " + slot.location : "");
+
+  // ---- employer ----
+  async function loadEmployer() {
+    el("employer").hidden = false;
+    try {
+      const data = await employerJson(`/employer/slots/${roleId}`);
+      el("slot-list").replaceChildren(...data.slots.map((s) => {
+        const card = h("div", null, "card");
+        card.appendChild(h("strong", when(s)));
+        card.appendChild(h("div", s.booked_count + " of " + s.capacity + " booked"));
+        s.bookings.forEach((b) => card.appendChild(h("div", b.label, "hint")));
+        return card;
+      }));
+      say(data.slots.length ? "" : "No times published yet.");
+    } catch (error) { say(error.message, true); }
+  }
+  el("publish").onclick = async () => {
+    try {
+      await employerJson(`/employer/slots/${roleId}`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start_time: el("start").value, end_time: el("end").value, location: el("location").value,
+                               capacity: Number(el("capacity").value) }) });
+      loadEmployer();
+    } catch (error) { say(error.message, true); }
+  };
+
+  // ---- candidate (plain fetch: no employer token) ----
+  async function candidateApi(method, path) {
+    const response = await fetch(path, { method });
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* no JSON body */ }
+    return { ok: response.ok, data };
+  }
+  async function loadCandidate() {
+    el("candidate").hidden = false;
+    el("back").href = "/app/candidate_status.html?token=" + encodeURIComponent(token);
+    const r = await candidateApi("GET", `/candidate/${encodeURIComponent(token)}/slots`);
+    if (!r.ok) { say(r.data.detail || "This link is not valid.", true); return; }
+    say("");
+    el("reason").textContent = r.data.reason;
+    el("mine").hidden = !r.data.booking;
+    if (r.data.booking) el("mine").replaceChildren(h("strong", "Your booked time"), h("div", when(r.data.booking)));
+    el("free").replaceChildren(...r.data.slots.map((s) => {
+      const card = h("div", null, "card");
+      card.appendChild(h("div", when(s)));
+      const button = h("button", "Book this time");
+      button.onclick = async () => {
+        const result = await candidateApi("POST", `/candidate/${encodeURIComponent(token)}/book/${s.id}`);
+        if (result.ok) loadCandidate(); else say(result.data.detail || "Could not book.", true);
+      };
+      card.appendChild(button);
+      return card;
+    }));
+    if (r.data.can_book && !r.data.slots.length) say("No free times right now. The hiring team will add more.");
+  }
+
+  if (roleId) loadEmployer(); else if (token) loadCandidate(); else say("Open this page from your dashboard (?role=) or your status page (?token=).", true);
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-# test_scoring.py
+﻿# test_scoring.py
 # Tests the scorer, the checker, the weighted final score, ranking, and the post-interview pipeline.
 # The LLM is replaced by fakes, so no key or network is needed.
 
@@ -8,7 +8,7 @@ import pytest
 
 from backend import pipeline, scorecard, scoring
 from backend.llm import LLMError
-from backend.qualities import CANDIDATE_QUALITIES
+from backend.qualities import CANDIDATE_QUALITIES, NUMERIC_QUALITIES
 from backend.scoring import CheckItem, CheckResult, ScoreItem, ScoreResult
 from db.database import create_role, get_connection, get_row, insert_row, list_rows
 from tests.test_scorecard import WEIGHTS, make_plan
@@ -79,8 +79,8 @@ def test_qualities_without_evidence_are_insufficient_not_zero(conn, cid, monkeyp
     fake_llm(monkeypatch, [item(conn, cid)], [check()])
     scoring.score_candidate(conn, cid)
     rows = by_quality(conn, cid)
-    assert set(rows) == set(CANDIDATE_QUALITIES)
-    for quality in ("experience", "honesty", "mindset", "calm"):
+    assert set(rows) == set(NUMERIC_QUALITIES)  # soft qualities get evidence summaries, not score rows
+    for quality in ("experience", "communication", "collaboration"):
         assert rows[quality]["score"] is None and rows[quality]["checker_status"] == "n/a"
     assert rows["skill"]["score"] == 4.0 and rows["skill"]["checker_status"] == "approved"
 
@@ -97,12 +97,12 @@ def test_no_evidence_at_all_never_calls_the_llm(conn, monkeypatch):
 
 
 def test_a_made_up_quote_is_ignored_so_the_quality_is_insufficient(conn, cid, monkeypatch):
-    insert_row(conn, "evidence", {"candidate_id": cid, "quality": "mindset", "turn_no": 2,
+    insert_row(conn, "evidence", {"candidate_id": cid, "quality": "communication", "turn_no": 2,
                                   "quote": "I won the national award for leadership", "strength": "strong"})
     calls = []
-    fake_llm(monkeypatch, [item(conn, cid, "mindset", cited=ids(conn, cid, "mindset"))], [check("mindset")], calls)
+    fake_llm(monkeypatch, [item(conn, cid, "communication", cited=ids(conn, cid, "communication"))], [check("communication")], calls)
     scoring.score_candidate(conn, cid)
-    assert by_quality(conn, cid)["mindset"]["score"] is None
+    assert by_quality(conn, cid)["communication"]["score"] is None
 
 
 def test_evidence_with_wrong_turn_number_is_ignored(conn, cid, monkeypatch):
@@ -261,7 +261,7 @@ def test_rescoring_replaces_instead_of_duplicating(conn, cid, monkeypatch):
     fake_llm(monkeypatch, [item(conn, cid)], [check()])
     scoring.score_candidate(conn, cid)
     scoring.score_candidate(conn, cid)
-    assert len(list_rows(conn, "scores", candidate_id=cid)) == len(CANDIDATE_QUALITIES)
+    assert len(list_rows(conn, "scores", candidate_id=cid)) == len(NUMERIC_QUALITIES)
 
 
 # ---- final score, coverage, ranking ----
@@ -335,3 +335,4 @@ def test_pipeline_marks_needs_rescore_when_scoring_fails(conn, cid, monkeypatch)
     monkeypatch.setattr(pipeline.scoring, "score_candidate", broken)
     assert pipeline.run_for_candidate(conn, cid) == "needs_rescore"
     assert get_row(conn, "candidates", cid)["status"] == "needs_rescore"
+

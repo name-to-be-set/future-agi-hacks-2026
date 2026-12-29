@@ -27,6 +27,7 @@
 <script src="/app/common.js"></script>
 <script>
   const roleId = new URLSearchParams(location.search).get("role");
+  employerNav(roleId);
   const statusBox = document.getElementById("status");
   const OUTCOME = { good: "Went well", mixed: "Mixed", poor: "Did not go well" };
   const VERDICT = {

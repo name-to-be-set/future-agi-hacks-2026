@@ -58,6 +58,11 @@
         <span class="hint">Skipping is recorded as "not answered" and the employer will see it.</span>
          <span class="note">Up to 4000 characters.</span></p>
     </div>
+    <div id="submitted" class="card" hidden>
+      <h2>Submitted</h2>
+      <p>Your interview was received. Keep this page's link to follow your application and see what happens next.</p>
+      <p><a id="status-link" href="#">Open my status page</a></p>
+    </div>
     <div id="voluntary" hidden>
       <h2>Optional details</h2>
       <p class="hint">You can skip all of this. These details are never used for scoring or for any decision. They are only counted in group totals so the employer can check the process is fair.</p>
@@ -269,6 +274,8 @@
     el("retry").hidden = true;
     el("answer").value = "";
     window.scrollTo(0, document.body.scrollHeight);
+    el("submitted").hidden = !(view.done && view.status_token);
+    if (view.done && view.status_token) el("status-link").href = "/app/candidate_status.html?token=" + encodeURIComponent(view.status_token);
     if (view.done && view.voluntary) showVoluntary(view.voluntary); else el("voluntary").hidden = true;
     el("documents").hidden = !(view.done && view.documents_enabled);
     el("bgcheck").hidden = !(view.done && view.background_check_waiting);

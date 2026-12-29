@@ -1,4 +1,4 @@
-# test_messages.py
+﻿# test_messages.py
 # Tests message drafting: decision gate, safe wording, fallbacks, editing and approval.
 # The LLM is replaced by a fake, so no key or network is needed.
 
@@ -185,6 +185,9 @@ def test_route_errors(conn, cid, llm, client):
     assert client.put("/message/item/999", json={"body": "x"}).status_code == 404
 
 
-def test_the_app_has_no_send_route(client, cid):
-    assert client.post("/message/item/1/send").status_code in (404, 405)
-    assert client.post(f"/message/{cid}/send").status_code in (404, 405)
+def test_a_draft_cannot_be_sent_until_a_person_approves_it(client, conn, cid, llm):
+    message = messages.draft_message(conn, cid, "thank_you")
+    assert client.post(f"/message/{cid}/send", json={"message_id": message["id"]}).status_code == 409
+    assert list_rows(conn, "messages")[0]["status"] == "draft" and list_rows(conn, "messages")[0]["sent_at"] is None
+    assert client.post("/message/item/1/send").status_code in (404, 405)  # no shortcut route around the candidate check
+

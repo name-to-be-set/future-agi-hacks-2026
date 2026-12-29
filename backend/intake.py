@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import uuid
+from datetime import date, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -226,6 +227,43 @@ def clarifying_questions(fields: dict, weights: dict, has_files: bool) -> list[s
         if key != "clear_need" and key not in weights:
             questions.append(f"How important is '{label}' from 0 (not at all) to 100 (most important)?")
     return questions
+
+# Words an employer may write instead of a date. They are saved as they are (lower case).
+FLEXIBLE_START = ("immediately", "asap", "now", "flexible", "tbd", "to be decided")
+MAX_START_DAYS = 730   # a start date more than two years away is almost certainly a typo in the year
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y", "%B %d, %Y", "%b %d, %Y")
+
+
+def clean_start_date(raw: str, today: date | None = None) -> str:
+    """Check the job start date the employer typed, so a wrong date is caught at intake.
+
+    Input: the text (or "" for none) and, for tests, today's date.
+    Output: "" when blank, a word such as "immediately" or "flexible", or the date as YYYY-MM-DD.
+    Errors: IntakeError when the date cannot be read (a day and month without a year, such as "1 March", is not
+    accepted because the year is unknown), is already in the past, or is more than two years away.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if text.lower() in FLEXIBLE_START:
+        return text.lower()
+    today = today or date.today()
+    parsed = None
+    for pattern in _DATE_FORMATS:
+        try:
+            parsed = datetime.strptime(text, pattern).date()
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        raise IntakeError("I could not read the start date. Please use a full date such as 2027-03-01, "
+                          "or write 'immediately' or 'flexible'.")
+    if parsed < today:
+        raise IntakeError(f"The start date {parsed.isoformat()} is in the past. Please check the date.")
+    if (parsed - today).days > MAX_START_DAYS:
+        raise IntakeError(f"The start date {parsed.isoformat()} is more than two years away. Please check the year.")
+    return parsed.isoformat()
+
 
 # Key under which the employer's real task is saved inside roles.conditions_json.
 REAL_TASK_KEY = "real_task"

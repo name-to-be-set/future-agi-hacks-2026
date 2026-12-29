@@ -9,6 +9,7 @@ import sqlite3
 
 from backend import scoring
 from backend.interview import redacted_turns
+from backend.qualities import SOFT_QUALITIES
 from db.database import get_row, list_rows
 
 
@@ -36,6 +37,20 @@ def scoring_texts(conn: sqlite3.Connection, candidate_id: int) -> list[str]:
     texts += [e["quote"] for e in list_rows(conn, "evidence", candidate_id=candidate_id)]
     texts += [s["reason"] or "" for s in list_rows(conn, "scores", candidate_id=candidate_id)]
     return texts
+
+
+def check_soft_not_numeric(conn: sqlite3.Connection, candidate_id: int) -> list[str]:
+    """Problems: a numeric score stored for honesty, mindset or calm (they must be evidence summaries only)."""
+    return [f"{row['quality']} has a numeric score" for row in list_rows(conn, "scores", candidate_id=candidate_id)
+            if row["quality"] in SOFT_QUALITIES and row["score"] is not None]
+
+
+def twin_ok(result: dict | None) -> bool | None:
+    """True when the fairness twin sent the scorer identical text for both identities and no identity word leaked.
+    None when the twin was not run. Real-model scores may differ a little by chance, so the check uses the text sent."""
+    if result is None:
+        return None
+    return bool(result["payloads_equal"] and not result["leaks"])
 
 
 def check_no_identity(conn: sqlite3.Connection, candidate_id: int, identifiers: list[str]) -> list[str]:

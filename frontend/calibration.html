@@ -48,6 +48,7 @@
 <script src="/app/common.js"></script>
 <script>
   const roleId = new URLSearchParams(location.search).get("role");
+  employerNav(roleId);
   const statusBox = document.getElementById("status");
   // Only numeric qualities can be calibrated (honesty, mindset and calm are evidence summaries).
   const QUALITY_NAMES = { skill: "Skill", experience: "Experience", multitasking: "Handles many problems",

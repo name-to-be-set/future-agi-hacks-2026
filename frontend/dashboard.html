@@ -23,15 +23,56 @@
     <span id="unfinished-text"></span>
     <button id="close-abandoned">Close and score these interviews</button>
   </div>
+  <div class="card" id="assistant">
+    <strong>Assistant</strong>
+    <p class="hint">Ask it to list candidates, show a scorecard, draft a message or propose interview times. It cannot reject, shortlist, hire, approve or send.
+      Anything it prepares waits here until you confirm it. It never sees what candidates wrote.</p>
+    <div id="assistant-log"></div>
+    <p><input type="text" id="assistant-input" maxlength="1000" size="60" placeholder='For example: "Show Candidate #3" or "Draft a shortlist message for Candidate #3"'>
+       <button id="assistant-send">Ask</button></p>
+    <div id="assistant-pending"></div>
+  </div>
+  <p id="filters" class="filters"></p>
+  <div class="card" id="bulk">
+    <strong>Message several candidates</strong>
+    <p class="hint">Tick the exact candidates in the table, choose a message, and press Preview. You see every message with the names filled in.
+      Nothing is sent until you type the recipient count and confirm. Rejected candidates are left out unless you tick the box.</p>
+    <p><select id="bulk-kind">
+        <option value="shortlist">Shortlist</option><option value="not_selected">Not selected</option>
+        <option value="schedule">Interview confirmation</option><option value="reminder">Interview reminder</option>
+      </select>
+      <label class="inline"><input type="checkbox" id="bulk-rejected"> Include rejected candidates</label>
+      <button id="bulk-preview">Preview</button></p>
+    <div id="bulk-result" hidden>
+      <p id="bulk-summary"></p>
+      <div id="bulk-list"></div>
+      <p><label>Type the number of recipients to confirm <input type="number" id="bulk-confirm" min="0" style="width:6rem"></label>
+         <button id="bulk-send">Send to these candidates</button></p>
+    </div>
+    <p id="bulk-status" class="note"></p>
+  </div>
   <table id="table" hidden>
-    <thead><tr><th>#</th><th>Candidate</th><th>Score (0-100)</th><th>Coverage</th><th>Confidence</th><th>Flags</th><th>Stage</th><th>Your decision</th></tr></thead>
+    <thead><tr><th>Pick</th><th>#</th><th>Candidate</th><th>Score (0-100)</th><th>Coverage</th><th>Confidence</th><th>Flags</th><th>Stage</th><th>Your decision</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
 </main>
 <script src="/app/common.js"></script>
 <script>
   const roleId = new URLSearchParams(location.search).get("role");
+  employerNav(roleId);
   const statusBox = document.getElementById("status");
+  let stageFilter = "";   // "" means all stages
+
+  // One button per stage with its count, plus "All". Only a person moves candidates between stages (on the candidate page).
+  function renderFilters(data) {
+    const box = document.getElementById("filters"); box.replaceChildren();
+    const total = Object.values(data.counts).reduce((a, b) => a + b, 0);
+    [["", "All (" + total + ")"], ...Object.entries(data.stage_labels).map(([key, label]) => [key, label + " (" + data.counts[key] + ")"])].forEach(([key, text]) => {
+      const button = h("button", text, key === stageFilter ? "filter-on" : "");
+      button.onclick = () => { stageFilter = key; load(); };
+      box.appendChild(button);
+    });
+  }
 
   async function decide(candidateId, decision, needsReason) {
     const who = localStorage.getItem("decider") || prompt("Your name (saved with the decision):") || "employer";
@@ -48,10 +89,14 @@
 
   function render(data) {
     document.getElementById("title").textContent = "Candidates for: " + data.title;
+    renderFilters(data);
     const rows = document.getElementById("rows");
     rows.replaceChildren();
     data.candidates.forEach((c, index) => {
       const tr = document.createElement("tr");
+      const pick = h("td"); const box = document.createElement("input");
+      box.type = "checkbox"; box.value = c.candidate_id; box.className = "bulk-pick";
+      pick.appendChild(box); tr.appendChild(pick);
       tr.appendChild(h("td", index + 1));
       const name = h("td"); const link = h("a", c.label);
       link.href = `/app/candidate.html?role=${roleId}&candidate=${c.candidate_id}`;
@@ -83,12 +128,12 @@
       + "Closing them scores what the candidate said so far. Nobody is rejected." + (open.started > open.past_deadline ? " " + (open.started - open.past_deadline) + " more are still in progress." : "");
     document.getElementById("table").hidden = data.candidates.length === 0;
     statusBox.className = "note";
-    statusBox.textContent = data.candidates.length ? "" : "No finished interviews yet.";
+    statusBox.textContent = data.candidates.length ? "" : (stageFilter ? "No candidates at this stage." : "No finished interviews yet.");
   }
 
   async function load() {
     if (!roleId) { statusBox.className = "error"; statusBox.textContent = "Open as dashboard.html?role=<id>."; return; }
-    try { render(await employerJson(`/report/${roleId}`)); }
+    try { render(await employerJson(`/report/${roleId}` + (stageFilter ? "?stage=" + stageFilter : ""))); }
     catch (error) { statusBox.className = "error"; statusBox.textContent = error.message; }
   }
   document.getElementById("close-abandoned").onclick = async () => {
@@ -97,6 +142,90 @@
       statusBox.className = "note";
       statusBox.textContent = result.closed.length + " interview(s) closed. Scoring runs in the background; reload in a minute.";
     } catch (error) { statusBox.className = "error"; statusBox.textContent = error.message; }
+  };
+  // ---- assistant: chat, and confirm or cancel what it proposes ----
+  const asked = [];   // the employer's own earlier messages (the only history sent back)
+  function logLine(text, cls) { const log = document.getElementById("assistant-log"); log.appendChild(h("div", text, cls)); }
+  function resultLines(result) {
+    if (result.candidates) return result.candidates.map((c) => `${c.label}: ${c.stage}, score ${c.final_percent ?? "insufficient evidence"}, coverage ${Math.round(c.coverage * 100)}%` + (c.decision ? `, decision ${c.decision}` : ""));
+    const lines = [`${result.label}: score ${result.final_percent ?? "insufficient evidence"}, coverage ${Math.round(result.coverage * 100)}%`];
+    (result.qualities || []).forEach((q) => lines.push(`${q.name}: ${q.insufficient ? "insufficient evidence" : q.score + "/5"}` + q.evidence.map((e) => ` "${e.quote}" (turn ${e.turn_no})`).join("")));
+    if (Array.isArray(result.soft_skills)) result.soft_skills.forEach((s) => lines.push(`${s.name}: ${s.level} evidence`));
+    else if (result.soft_skills) Object.entries(result.soft_skills).forEach(([k, v]) => lines.push(`${k}: ${v} evidence`));
+    if (result.ask_about && result.ask_about.length) lines.push("Ask about: " + result.ask_about.join(", "));
+    if (result.stage_label) lines.push("Stage: " + result.stage_label);
+    return lines;
+  }
+  async function loadPending() {
+    const data = await employerJson(`/employer/assistant/${roleId}/actions`);
+    const box = document.getElementById("assistant-pending"); box.replaceChildren();
+    data.pending.forEach((p) => {
+      const card = h("div", null, "flag");
+      card.appendChild(h("strong", "Waiting for you: " + p.summary));
+      if (p.text) card.appendChild(h("div", p.text, "msg-preview"));
+      (p.times || []).forEach((t) => card.appendChild(h("div", t)));
+      const decide = async (verb) => {
+        const who = localStorage.getItem("decider") || prompt("Your name (saved with this confirmation):") || "";
+        if (!who) return;
+        localStorage.setItem("decider", who);
+        const url = verb === "confirm" ? `/employer/assistant/actions/${p.id}/confirm` : `/employer/assistant/actions/${p.id}/cancel`;
+        try { await employerJson(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ confirm: true, by_human: who }) }); logLine(verb === "confirm" ? "Done. A draft was prepared; you still approve and send it yourself." : "Cancelled.", "hint"); }
+        catch (error) { logLine(error.message, "error"); }
+        loadPending(); load();
+      };
+      const yes = h("button", "Confirm"); yes.onclick = () => decide("confirm");
+      const no = h("button", "Cancel"); no.onclick = () => decide("cancel");
+      card.appendChild(yes); card.appendChild(no);
+      box.appendChild(card);
+    });
+  }
+  document.getElementById("assistant-send").onclick = async () => {
+    const input = document.getElementById("assistant-input"); const text = input.value.trim();
+    if (!text) return;
+    logLine("You: " + text, "note"); input.value = "";
+    try {
+      const data = await employerJson(`/employer/assistant/${roleId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, history: asked.slice(-6) }) });
+      asked.push(text);
+      logLine("Assistant: " + data.reply);
+      if (data.result) resultLines(data.result).forEach((line) => logLine(line, "msg-preview"));
+      loadPending();
+    } catch (error) { logLine(error.message, "error"); }
+  };
+  document.getElementById("assistant-input").addEventListener("keydown", (event) => { if (event.key === "Enter") document.getElementById("assistant-send").click(); });
+  if (roleId) loadPending().catch(() => {});
+
+  // ---- bulk message: pick, preview, confirm the count, send ----
+  const bulkRequest = () => ({
+    role_id: Number(roleId), kind: document.getElementById("bulk-kind").value,
+    include_rejected: document.getElementById("bulk-rejected").checked,
+    candidate_ids: [...document.querySelectorAll(".bulk-pick:checked")].map((box) => Number(box.value)) });
+  let bulkPreviewHash = "";
+  const bulkSay = (text, bad) => { const p = document.getElementById("bulk-status"); p.className = bad ? "error" : "note"; p.textContent = text; };
+  document.getElementById("bulk-preview").onclick = async () => {
+    try {
+      const data = await employerJson("/message/bulk/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bulkRequest()) });
+      bulkPreviewHash = data.preview_hash;
+      document.getElementById("bulk-result").hidden = false;
+      document.getElementById("bulk-summary").textContent = data.recipient_count + " will receive it. " + data.excluded.length + " excluded.";
+      const list = document.getElementById("bulk-list"); list.replaceChildren();
+      data.recipients.forEach((r) => { list.appendChild(h("strong", r.label)); list.appendChild(h("div", r.body, "msg-preview")); });
+      data.excluded.forEach((x) => list.appendChild(h("div", x.label + " excluded: " + x.reason, "flag")));
+      document.getElementById("bulk-confirm").value = "";
+      bulkSay("Check the messages, then type " + data.recipient_count + " to confirm.");
+    } catch (error) { bulkSay(error.message, true); }
+  };
+  document.getElementById("bulk-send").onclick = async () => {
+    const who = localStorage.getItem("decider") || prompt("Your name (saved as the approver):") || "employer";
+    localStorage.setItem("decider", who);
+    try {
+      const data = await employerJson("/message/bulk/send", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...bulkRequest(), confirm_count: Number(document.getElementById("bulk-confirm").value), preview_hash: bulkPreviewHash, by_human: who }) });
+      document.getElementById("bulk-result").hidden = true;
+      bulkSay("Sent to " + data.count + " candidates.");
+      load();
+    } catch (error) { bulkSay(error.message, true); }
   };
   if (roleId) document.getElementById("outcomes-link").href = `/app/outcomes.html?role=${roleId}`;
   load();

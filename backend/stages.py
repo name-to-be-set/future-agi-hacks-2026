@@ -1,20 +1,23 @@
 # stages.py
-# Shows where each candidate is in the hiring process: interview, employer review, shortlisted, live conversation,
-# offer, or not selected. The first stages come from existing data; "conversation" and "offer" are recorded by a person.
-# It exists so the employer sees the whole process at a glance. The app sends nothing and decides nothing.
+# The hiring stages of each candidate (Interviewed, In review, Shortlisted, Physical interview, Offer, Closed)
+# and the only code allowed to change them. A stage moves only when a person asks for it, either with the
+# stage button or by recording a decision. Every move is written to the audit log.
+# It exists so the dashboard can filter and count candidates, and so nothing ever moves a candidate on its own.
 import sqlite3
+
 from backend import audit
-from db.database import get_row, insert_row, list_rows
+from db.database import CANDIDATE_STAGES, get_row, list_rows
 
 STAGE_LABELS = {
-    "interview": "Interview",
-    "employer_review": "Employer review",
-    "shortlisted": "Shortlisted, waiting for a live conversation",
-    "conversation": "Live conversation",
+    "interviewed": "Interviewed",
+    "in_review": "In review",
+    "shortlisted": "Shortlisted",
+    "physical_interview": "Physical interview",
     "offer": "Offer",
-    "closed": "Not selected",
+    "closed": "Closed / not selected",
 }
-SETTABLE = ("conversation", "offer")  # the stages a person records; the rest follow from the interview and decisions
+# A recorded decision moves the stage this way (a person made the decision, so this is still a human move).
+DECISION_STAGE = {"shortlist": "shortlisted", "ask_more": "in_review", "reject": "closed"}
 
 
 class StageError(Exception):
@@ -25,49 +28,52 @@ class StageError(Exception):
         self.kind = kind
 
 
-def _latest_decision(conn: sqlite3.Connection, candidate_id: int) -> dict | None:
-    decisions = list_rows(conn, "decisions", candidate_id=candidate_id)
-    return decisions[-1] if decisions else None
+def _label(by_human: str | None) -> str:
+    """The person's name for the audit log (max 100 characters), or "employer"."""
+    return (by_human or "employer").strip()[:100] or "employer"
 
 
-def current_stage(conn: sqlite3.Connection, candidate: dict) -> str:
-    """The candidate's stage key (a key of STAGE_LABELS).
-    Not finished or not scored yet: interview. No decision, or "ask more": employer_review. Reject: closed.
-    Shortlist: shortlisted, or conversation / offer once a person recorded it for that same shortlist decision
-    (a newer decision starts the path again, so an old "offer" never survives a later "reject").
-    """
-    if candidate["status"] != "scored":
-        return "interview"
-    decision = _latest_decision(conn, candidate["id"])
-    if decision is None or decision["decision"] == "ask_more":
-        return "employer_review"
-    if decision["decision"] == "reject":
-        return "closed"
-    marks = [s for s in list_rows(conn, "candidate_stages", candidate_id=candidate["id"])
-             if s["decision_id"] == decision["id"]]
-    return marks[-1]["stage"] if marks else "shortlisted"
+def move_stage(conn: sqlite3.Connection, candidate_id: int, stage: str, by_human: str = "employer",
+               via: str = "stage_button") -> dict:
+    """Move one candidate to a stage and log it. Only employer routes call this; the assistant has no access.
 
-
-def set_stage(conn: sqlite3.Connection, candidate_id: int, stage: str, by_human: str = "employer") -> str:
-    """Record that a person moved a shortlisted candidate to "conversation", then to "offer".
-    Output: the new stage key.
-    Errors: StageError not_found (no candidate), bad_input (unknown stage), conflict (not shortlisted, or the
-    steps are out of order, or the stage is already set). Nothing is sent to the candidate.
+    Input: candidate id, the new stage, the person's name, and how it was asked ("stage_button" or "decision").
+    Output: {"candidate_id", "from", "to", "stage_label"}.
+    Errors: StageError not_found (no candidate), bad_input (unknown stage), conflict (interview not finished,
+    or the candidate is already at that stage).
     """
     candidate = get_row(conn, "candidates", candidate_id)
     if candidate is None:
         raise StageError("not_found", "Candidate not found.")
-    if stage not in SETTABLE:
-        raise StageError("bad_input", f"stage must be one of: {', '.join(SETTABLE)}.")
-    now = current_stage(conn, candidate)
-    wanted_from = {"conversation": "shortlisted", "offer": "conversation"}[stage]
-    if now != wanted_from:
-        raise StageError("conflict", f"This candidate is at '{STAGE_LABELS[now]}'. "
-                                     f"'{STAGE_LABELS[stage]}' can only follow '{STAGE_LABELS[wanted_from]}'.")
-    decision = _latest_decision(conn, candidate_id)
-    label = (by_human or "employer").strip()[:100] or "employer"
-    insert_row(conn, "candidate_stages", {"candidate_id": candidate_id, "stage": stage,
-                                          "decision_id": decision["id"], "by_human": label})
-    audit.record(conn, actor="human", actor_label=label, action="stage_set", role_id=candidate["role_id"],
-                 candidate_id=candidate_id, output={"stage": stage, "decision_id": decision["id"]})
-    return stage
+    if stage not in CANDIDATE_STAGES:
+        raise StageError("bad_input", "stage must be one of: " + ", ".join(CANDIDATE_STAGES) + ".")
+    if candidate["status"] == "in_progress":
+        raise StageError("conflict", "The candidate has not finished the interview yet.")
+    before = candidate["stage"]
+    if before == stage:
+        raise StageError("conflict", f"The candidate is already at '{STAGE_LABELS[stage]}'.")
+    conn.execute("UPDATE candidates SET stage = ? WHERE id = ?", (stage, candidate_id))
+    conn.commit()
+    audit.record(conn, actor="human", actor_label=_label(by_human), action="stage_change",
+                 role_id=candidate["role_id"], candidate_id=candidate_id, entity_type="candidate",
+                 entity_id=candidate_id, detail={"from": before, "to": stage, "via": via},
+                 output={"stage": stage})
+    return {"candidate_id": candidate_id, "from": before, "to": stage, "stage_label": STAGE_LABELS[stage]}
+
+
+def follow_decision(conn: sqlite3.Connection, candidate_id: int, decision: str, by_human: str) -> None:
+    """After a person records a decision, move the stage to match (shortlist, ask_more, reject).
+    Does nothing if the candidate is already there or the decision has no stage."""
+    stage = DECISION_STAGE.get(decision)
+    candidate = get_row(conn, "candidates", candidate_id)
+    if stage and candidate and candidate["stage"] != stage and candidate["status"] != "in_progress":
+        move_stage(conn, candidate_id, stage, by_human, via="decision")
+
+
+def counts(conn: sqlite3.Connection, role_id: int) -> dict[str, int]:
+    """How many finished candidates of a role are at each stage (all six keys, zero when empty)."""
+    result = {stage: 0 for stage in CANDIDATE_STAGES}
+    for candidate in list_rows(conn, "candidates", role_id=role_id):
+        if candidate["status"] != "in_progress":
+            result[candidate["stage"]] += 1
+    return result

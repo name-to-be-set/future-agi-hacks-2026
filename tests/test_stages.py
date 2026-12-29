@@ -1,10 +1,14 @@
 # test_stages.py
-# Tests the visible hiring stages: the stage shown for each situation, the order a person can move a shortlisted
-# candidate through (conversation, then offer), that a newer decision resets the path, and the routes.
-# It exists because the stage must never move without a person and never skip a step.
+# Tests the six hiring stages (Interviewed, In review, Shortlisted, Physical interview, Offer, Closed):
+# only a person moves them, every move is audited, the dashboard filters and counts, and old files are migrated.
+# It exists because a stage must never move without a person and must always leave a trace.
+import json
+import sqlite3
+
 import pytest
+
 from backend import stages
-from db.database import insert_row, list_rows
+from db.database import CANDIDATE_STAGES, get_connection, insert_row, list_rows
 from tests.test_report import add_candidate, client, conn, role_id  # noqa: F401
 
 
@@ -12,129 +16,155 @@ def candidate(conn, role_id, status="scored"):
     return add_candidate(conn, role_id, skill=4.0, status=status)
 
 
-def decide(conn, cid, decision):
-    return insert_row(conn, "decisions", {"candidate_id": cid, "decision": decision, "by_human": "Ravi"})
-
-
 def stage_of(conn, cid):
-    from db.database import get_row
-    return stages.current_stage(conn, get_row(conn, "candidates", cid))
+    return list_rows(conn, "candidates", id=cid)[0]["stage"]
 
 
-# ---- derived stage ----
-@pytest.mark.parametrize("status", ["in_progress", "completed", "scoring", "needs_rescore"])
-def test_unfinished_or_unscored_candidates_are_at_the_interview_stage(conn, role_id, status):
-    assert stage_of(conn, candidate(conn, role_id, status)) == "interview"
+def changes(conn):
+    return [r for r in list_rows(conn, "audit_log") if r["action"] == "stage_change"]
 
 
-def test_scored_candidate_without_a_decision_is_in_employer_review(conn, role_id):
-    assert stage_of(conn, candidate(conn, role_id)) == "employer_review"
+# ---- moving ----
+def test_a_new_candidate_starts_at_interviewed(conn, role_id):
+    assert stage_of(conn, candidate(conn, role_id)) == "interviewed"
 
 
-def test_ask_more_stays_in_employer_review_and_reject_closes(conn, role_id):
+def test_a_person_can_move_a_candidate_through_every_stage(conn, role_id):
     cid = candidate(conn, role_id)
-    decide(conn, cid, "ask_more")
-    assert stage_of(conn, cid) == "employer_review"
-    decide(conn, cid, "reject")
-    assert stage_of(conn, cid) == "closed"
+    for stage in CANDIDATE_STAGES[1:]:
+        result = stages.move_stage(conn, cid, stage, "Ravi")
+        assert result["to"] == stage and stage_of(conn, cid) == stage
 
 
-def test_shortlist_alone_gives_shortlisted(conn, role_id):
+def test_every_move_is_written_to_the_audit_log(conn, role_id):
     cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    assert stage_of(conn, cid) == "shortlisted"
+    stages.move_stage(conn, cid, "in_review", "Ravi")
+    stages.move_stage(conn, cid, "shortlisted", "Ravi")
+    log = changes(conn)
+    assert len(log) == 2 and all(r["actor"] == "human" and r["actor_label"] == "Ravi" for r in log)
+    assert (log[1]["entity_type"], log[1]["entity_id"], log[1]["candidate_id"]) == ("candidate", cid, cid)
+    assert json.loads(log[1]["detail_json"]) == {"from": "in_review", "to": "shortlisted", "via": "stage_button"}
 
 
-# ---- moving forward ----
-def test_a_person_moves_shortlisted_to_conversation_then_offer(conn, role_id):
-    cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    assert stages.set_stage(conn, cid, "conversation", "Ravi") == "conversation" and stage_of(conn, cid) == "conversation"
-    assert stages.set_stage(conn, cid, "offer", "Ravi") == "offer" and stage_of(conn, cid) == "offer"
-    assert [r["action"] for r in list_rows(conn, "audit_log")] == ["stage_set", "stage_set"]
-
-
-@pytest.mark.parametrize("stage", ["conversation", "offer"])
-def test_cannot_set_a_stage_without_a_shortlist_decision(conn, role_id, stage):
+def test_a_move_to_the_same_stage_unknown_stage_or_unfinished_interview_is_refused(conn, role_id):
     cid = candidate(conn, role_id)
     with pytest.raises(stages.StageError) as error:
-        stages.set_stage(conn, cid, stage)
+        stages.move_stage(conn, cid, "interviewed")
     assert error.value.kind == "conflict"
-    decide(conn, cid, "ask_more")
-    with pytest.raises(stages.StageError):
-        stages.set_stage(conn, cid, stage)
-
-
-def test_offer_cannot_skip_the_conversation_and_stages_cannot_repeat(conn, role_id):
-    cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    with pytest.raises(stages.StageError):
-        stages.set_stage(conn, cid, "offer")
-    stages.set_stage(conn, cid, "conversation")
-    with pytest.raises(stages.StageError):
-        stages.set_stage(conn, cid, "conversation")
-
-
-def test_unknown_stage_and_missing_candidate(conn, role_id):
-    cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
     with pytest.raises(stages.StageError) as error:
-        stages.set_stage(conn, cid, "hired")
+        stages.move_stage(conn, cid, "hired")
     assert error.value.kind == "bad_input"
     with pytest.raises(stages.StageError) as error:
-        stages.set_stage(conn, 999, "conversation")
+        stages.move_stage(conn, candidate(conn, role_id, "in_progress"), "in_review")
+    assert error.value.kind == "conflict"
+    with pytest.raises(stages.StageError) as error:
+        stages.move_stage(conn, 999, "in_review")
     assert error.value.kind == "not_found"
+    assert changes(conn) == []  # refused moves leave no trace and change nothing
 
 
-def test_a_newer_decision_resets_the_path(conn, role_id):
+def test_the_database_itself_refuses_a_made_up_stage(conn, role_id):
     cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    stages.set_stage(conn, cid, "conversation")
-    stages.set_stage(conn, cid, "offer")
-    decide(conn, cid, "reject")
-    assert stage_of(conn, cid) == "closed"
-    decide(conn, cid, "shortlist")
-    assert stage_of(conn, cid) == "shortlisted"  # the old offer does not come back
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE candidates SET stage = 'hired' WHERE id = ?", (cid,))
 
 
-def test_stage_marks_are_deleted_with_the_candidate(conn, role_id):
+def test_the_audit_note_of_a_stage_change_holds_no_candidate_text(conn, role_id):
     cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    stages.set_stage(conn, cid, "conversation")
-    conn.execute("DELETE FROM candidates WHERE id = ?", (cid,))
-    assert list_rows(conn, "candidate_stages") == []
+    stages.move_stage(conn, cid, "in_review", "x" * 300)
+    entry = changes(conn)[0]
+    assert len(entry["actor_label"]) == 100 and "Asha" not in entry["detail_json"]
 
 
-def test_long_names_are_cut_and_blank_names_become_employer(conn, role_id):
+# ---- nothing moves a stage except a person ----
+def test_scoring_and_the_interview_never_change_a_stage(conn, role_id):
     cid = candidate(conn, role_id)
-    decide(conn, cid, "shortlist")
-    stages.set_stage(conn, cid, "conversation", "x" * 300)
-    assert len(list_rows(conn, "candidate_stages")[0]["by_human"]) == 100
+    insert_row(conn, "scores", {"candidate_id": cid, "quality": "communication", "score": 5.0})
+    conn.execute("UPDATE candidates SET status = 'scored' WHERE id = ?", (cid,))
+    assert stage_of(conn, cid) == "interviewed"
+
+
+def test_no_backend_code_outside_the_employer_routes_calls_move_stage():
+    """Static check: only routes_report (employer routes) and stages itself may call move_stage."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent / "backend"
+    callers = {p.name for p in root.glob("*.py") if "move_stage(" in p.read_text(encoding="utf-8") and p.name != "stages.py"}
+    assert callers == {"routes_report.py"}
+
+
+# ---- decisions move the stage (a person made the decision) ----
+@pytest.mark.parametrize("decision,expected", [("shortlist", "shortlisted"), ("ask_more", "in_review"), ("reject", "closed")])
+def test_a_recorded_decision_moves_the_stage_and_logs_it(client, conn, role_id, decision, expected):
+    cid = candidate(conn, role_id)
+    assert client.post(f"/decision/{cid}", json={"decision": decision, "by_human": "Ravi"}).status_code == 200
+    assert stage_of(conn, cid) == expected
+    assert json.loads(changes(conn)[0]["detail_json"])["via"] == "decision"
+
+
+def test_decision_does_not_log_a_move_when_already_at_that_stage(client, conn, role_id):
+    cid = candidate(conn, role_id)
+    stages.move_stage(conn, cid, "shortlisted")
+    client.post(f"/decision/{cid}", json={"decision": "shortlist"})
+    assert len(changes(conn)) == 1
 
 
 # ---- routes ----
-def test_ranked_list_and_candidate_page_show_the_stage(client, conn, role_id):
+def test_stage_route_moves_and_reports_errors(client, conn, role_id):
     cid = candidate(conn, role_id)
-    assert client.get(f"/report/{role_id}").json()["candidates"][0]["stage"] == "employer_review"
-    client.post(f"/decision/{cid}", json={"decision": "shortlist", "by_human": "Ravi"})
-    body = client.get(f"/report/{role_id}/{cid}").json()
-    assert body["stage"] == "shortlisted" and "waiting" in body["stage_label"]
-
-
-def test_stage_route_walks_the_path_and_reports_errors(client, conn, role_id):
-    cid = candidate(conn, role_id)
-    url = f"/report/{role_id}/{cid}/stage"
-    assert client.post(url, json={"stage": "conversation"}).status_code == 409
-    client.post(f"/decision/{cid}", json={"decision": "shortlist", "by_human": "Ravi"})
+    url = f"/employer/candidate/{cid}/stage"
     assert client.post(url, json={"stage": "hired"}).status_code == 400
-    assert client.post(url, json={"stage": "offer"}).status_code == 409
-    assert client.post(url, json={"stage": "conversation", "by_human": "Ravi"}).json()["stage"] == "conversation"
-    assert client.post(url, json={"stage": "offer"}).json()["stage_label"] == "Offer"
-    assert client.post(f"/report/{role_id}/999/stage", json={"stage": "offer"}).status_code == 404
-    assert client.get(f"/report/{role_id}/{cid}").json()["stage"] == "offer"
+    assert client.post(url, json={"stage": "interviewed"}).status_code == 409
+    body = client.post(url, json={"stage": "physical_interview", "by_human": "Ravi"}).json()
+    assert body == {"candidate_id": cid, "from": "interviewed", "to": "physical_interview", "stage_label": "Physical interview"}
+    assert client.post("/employer/candidate/999/stage", json={"stage": "offer"}).status_code == 404
+    assert client.get(f"/report/{role_id}/{cid}").json()["stage"] == "physical_interview"
 
 
 def test_stage_route_needs_the_employer_token(client, conn, role_id, monkeypatch):
     cid = candidate(conn, role_id)
     monkeypatch.setenv("EMPLOYER_TOKEN", "secret")
-    assert client.post(f"/report/{role_id}/{cid}/stage", json={"stage": "conversation"}).status_code == 401
+    assert client.post(f"/employer/candidate/{cid}/stage", json={"stage": "in_review"}).status_code == 401
+    assert stage_of(conn, cid) == "interviewed"
+
+
+# ---- dashboard counts and filters ----
+def test_ranked_list_has_counts_for_all_six_stages_and_filters_by_stage(client, conn, role_id):
+    a, b, c = (candidate(conn, role_id) for _ in range(3))
+    stages.move_stage(conn, b, "shortlisted")
+    stages.move_stage(conn, c, "closed")
+    candidate(conn, role_id, "in_progress")  # unfinished: not counted
+    body = client.get(f"/report/{role_id}").json()
+    assert body["counts"] == {"interviewed": 1, "in_review": 0, "shortlisted": 1, "physical_interview": 0, "offer": 0, "closed": 1}
+    assert len(body["candidates"]) == 3 and set(body["stage_labels"]) == set(CANDIDATE_STAGES)
+    only = client.get(f"/report/{role_id}?stage=shortlisted").json()
+    assert [r["candidate_id"] for r in only["candidates"]] == [b] and only["counts"]["interviewed"] == 1
+    assert client.get(f"/report/{role_id}?stage=nonsense").status_code == 400
+    assert {r["stage"] for r in body["candidates"]} == {"interviewed", "shortlisted", "closed"} and a
+
+
+def test_stage_labels_are_on_the_candidate_page_and_list(client, conn, role_id):
+    cid = candidate(conn, role_id)
+    assert client.get(f"/report/{role_id}").json()["candidates"][0]["stage_label"] == "Interviewed"
+    assert client.get(f"/report/{role_id}/{cid}").json()["stage_label"] == "Interviewed"
+
+
+# ---- old database files ----
+def test_old_stage_marks_and_decisions_are_moved_into_the_stage_column(tmp_path):
+    path = tmp_path / "old.db"
+    new = get_connection(path)
+    role = insert_row(new, "roles", {"title": "Old"})
+    ids = [insert_row(new, "candidates", {"role_id": role, "status": "scored"}) for _ in range(5)]
+    decisions = {}
+    for cid, decision in zip(ids[:4], ["shortlist", "shortlist", "shortlist", "reject"]):
+        decisions[cid] = insert_row(new, "decisions", {"candidate_id": cid, "decision": decision, "by_human": "R"})
+    insert_row(new, "decisions", {"candidate_id": ids[0], "decision": "ask_more", "by_human": "R"})  # newest wins
+    new.execute("CREATE TABLE candidate_stages (id INTEGER PRIMARY KEY, candidate_id INTEGER, stage TEXT, decision_id INTEGER, by_human TEXT, time TEXT)")
+    new.execute("INSERT INTO candidate_stages (candidate_id, stage, decision_id, by_human) VALUES (?, 'conversation', ?, 'R')", (ids[1], decisions[ids[1]]))
+    new.execute("INSERT INTO candidate_stages (candidate_id, stage, decision_id, by_human) VALUES (?, 'offer', ?, 'R')", (ids[2], decisions[ids[2]]))
+    new.commit()
+    new.close()
+    upgraded = get_connection(path)
+    assert [stage_of(upgraded, cid) for cid in ids] == ["in_review", "physical_interview", "offer", "closed", "interviewed"]
+    assert not upgraded.execute("SELECT 1 FROM sqlite_master WHERE name = 'candidate_stages'").fetchone()
+    get_connection(path).close()  # opening again changes nothing and does not fail
+    upgraded.close()

@@ -161,7 +161,7 @@ def start_interview(conn: sqlite3.Connection, link: dict, agree: bool, display_n
     candidate_id = insert_row(conn, "candidates", {
         "role_id": link["role_id"], "consent": 1, "status": "in_progress", "session_hash": hash_key(session_key),
         "consent_version": consent.version(github_on, voice_on, docs_on, background_on), "consent_at": now, "started_at": now,
-        "github_url": github_url or None})
+        "github_url": github_url or None, "status_token": secrets.token_urlsafe(24)})
     # Name and contact go to the separate identity table (save_candidate_text adds the original resume there).
     identity.save_identity(conn, candidate_id, display_name.strip() or None, contact.strip() or None)
     save_candidate_text(conn, candidate_id, resume_text,
@@ -194,6 +194,8 @@ def view(conn: sqlite3.Connection, candidate_id: int, message: str = "") -> dict
     last_agent = next((t for t in reversed(turns) if t["speaker"] == "agent"), None)
     return {
         "done": done,
+        # Private token for the candidate's own status page (/candidate/{token}/status). Shown only to the session owner.
+        "status_token": candidate["status_token"],
         "state": "DONE" if done else _progress(candidate).get("state"),
         "question": None if done else (last_agent["text"] if last_agent else None),
         "message": message or (CLOSING_MESSAGE if done else ""),

@@ -1,4 +1,4 @@
-# test_outcomes.py
+﻿# test_outcomes.py
 # Tests the outcomes comparison: recording how a hire went (only after an offer), the rank correlation, the verdict,
 # the honest "too few" answer, and the routes.
 # It exists because this report tells an employer whether the scores meant anything, so the maths must be right.
@@ -12,8 +12,7 @@ def hired(conn, role_id, skill, outcome=None):
     """A scored candidate who was shortlisted, held a conversation and got an offer. Optionally with an outcome."""
     cid = add_candidate(conn, role_id, skill=skill)
     insert_row(conn, "decisions", {"candidate_id": cid, "decision": "shortlist", "by_human": "Ravi"})
-    stages.set_stage(conn, cid, "conversation")
-    stages.set_stage(conn, cid, "offer")
+    stages.move_stage(conn, cid, "offer")
     if outcome:
         outcomes.record(conn, cid, outcome, "Ravi")
     return cid
@@ -43,9 +42,8 @@ def test_outcome_is_recorded_only_after_an_offer(conn, role_id):
         outcomes.record(conn, cid, "good")
     assert error.value.kind == "conflict"
     insert_row(conn, "decisions", {"candidate_id": cid, "decision": "shortlist", "by_human": "Ravi"})
-    stages.set_stage(conn, cid, "conversation")
     with pytest.raises(outcomes.OutcomeError):
-        outcomes.record(conn, cid, "good")  # a conversation is not an offer
+        outcomes.record(conn, cid, "good")  # a shortlist is not an offer
 
 
 def test_unknown_outcome_and_missing_candidate(conn, role_id):
@@ -109,8 +107,7 @@ def test_hire_without_a_score_is_listed_but_left_out_of_the_numbers(conn, role_i
 def test_report_is_blind_and_carries_the_caution(conn, role_id):
     cid = add_candidate(conn, role_id, skill=4, name="Asha Rao")
     insert_row(conn, "decisions", {"candidate_id": cid, "decision": "shortlist", "by_human": "Ravi"})
-    stages.set_stage(conn, cid, "conversation")
-    stages.set_stage(conn, cid, "offer")
+    stages.move_stage(conn, cid, "offer")
     outcomes.record(conn, cid, "good")
     result = outcomes.report(conn, role_id)
     assert "Asha" not in str(result) and result["hires"][0]["label"] == f"Candidate #{cid}"
@@ -137,3 +134,5 @@ def test_route_error_codes(client, conn, role_id):
 def test_outcome_routes_need_the_employer_token(client, role_id, monkeypatch):
     monkeypatch.setenv("EMPLOYER_TOKEN", "secret")
     assert client.get(f"/report/{role_id}/outcomes").status_code == 401
+
+

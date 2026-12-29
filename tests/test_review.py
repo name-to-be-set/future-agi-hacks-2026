@@ -1,4 +1,4 @@
-# test_review.py
+﻿# test_review.py
 # Tests the human review queue: when an item opens, that it closes only through a person's decision with a
 # reason, that nothing is rejected automatically, and the queue route with its evidence trail.
 # It exists because this is the safety net that keeps low or doubtful scores from being final.
@@ -176,9 +176,9 @@ def test_ranked_list_and_candidate_page_show_the_open_review(client, conn, role_
 
 # ---- must-have qualities ----
 def test_must_have_missing_and_low_give_reasons_even_when_the_final_is_good():
-    scores = [row("skill", 4.5), row("calm", None, None, "n/a"), row("honesty", 2.0)]
-    reasons = review.review_reasons(scores, summary(4.0), 2.5, ["calm", "honesty", "skill", "mindset"])
-    assert reasons == ["must_have_missing:calm", "must_have_low:honesty", "must_have_missing:mindset"]
+    scores = [row("skill", 4.5), row("communication", None, None, "n/a"), row("experience", 2.0)]
+    reasons = review.review_reasons(scores, summary(4.0), 2.5, ["communication", "experience", "skill", "multitasking"])
+    assert reasons == ["must_have_missing:communication", "must_have_low:experience", "must_have_missing:multitasking"]
 
 
 def test_must_have_at_the_limit_is_fine_and_no_must_haves_changes_nothing():
@@ -197,3 +197,4 @@ def test_missing_must_have_queues_a_strong_candidate_but_never_rejects(conn, rol
 def test_candidate_without_the_must_have_problem_is_not_queued(conn, role_id):
     update_row(conn, "roles", role_id, {"conditions_json": json.dumps({"must_have_qualities": "skill"})})
     assert review.evaluate(conn, add_candidate(conn, role_id, skill=4.5)) is None
+

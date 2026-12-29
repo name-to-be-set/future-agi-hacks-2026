@@ -329,3 +329,22 @@ main.full { max-width: none; padding-left: 5rem; padding-right: 5rem; }
 .materials { background: #faf9f4; border: 1px solid var(--line); border-radius: 10px; padding: 0.6rem 0.9rem; margin: 0.8rem 0; }
 .materials summary { cursor: pointer; font-weight: 600; }
 .materials div { white-space: pre-wrap; margin-top: 0.5rem; }
+
+/* Status timeline on candidate_status.html */
+.timeline { padding-left: 1.4rem; }
+.timeline li { margin: 0.4rem 0; color: var(--muted); }
+.timeline li.step-done { color: var(--ink); }
+.timeline li.step-current { color: var(--ink); font-weight: 700; }
+
+/* Stage filter buttons (dashboard.html, candidate.html) */
+.filters button, #stage-buttons button { margin: 0.2rem 0.3rem 0.2rem 0; }
+button.filter-on { background: var(--gold); color: var(--ink); }
+
+/* Bulk message panel (dashboard.html) and inbox (candidate_status.html) */
+.inline { display: inline; margin: 0 0.6rem; font-weight: 400; }
+.msg-preview { white-space: pre-wrap; background: #f3f1e8; padding: 0.8rem; border-radius: 10px; margin: 0.3rem 0 0.8rem; }
+
+/* Employer navigation bar and My roles page */
+.employer-nav { background: #ece8da; border-bottom: 1px solid var(--line); padding: 0.5rem 1.25rem; display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; font-size: 0.92rem; }
+.employer-nav a.here { font-weight: 700; text-decoration-color: var(--gold); }
+a.role-link { display: inline-block; margin: 0.2rem 0.9rem 0.2rem 0; }

@@ -13,11 +13,15 @@ from fastapi.staticfiles import StaticFiles
 from backend.demo_mode import prepare_demo_database
 
 from backend.llm import load_env_file
+from backend.routes_assistant import router as assistant_router
 from backend.routes_calibration import router as calibration_router
+from backend.routes_candidate import router as candidate_router
 from backend.routes_employer import router as employer_router
 from backend.routes_interview import router as interview_router
 from backend.routes_messages import router as messages_router
+from backend.routes_privacy import router as privacy_router
 from backend.routes_report import router as report_router
+from backend.routes_slots import router as slots_router
 from backend.tracing import setup_tracing, shutdown_tracing
 
 logger = logging.getLogger(__name__)
@@ -40,6 +44,10 @@ app.include_router(interview_router)
 app.include_router(report_router)
 app.include_router(messages_router)
 app.include_router(calibration_router)
+app.include_router(candidate_router)
+app.include_router(slots_router)
+app.include_router(assistant_router)
+app.include_router(privacy_router)
 
 
 @app.exception_handler(Exception)

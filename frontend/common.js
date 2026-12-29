@@ -28,6 +28,28 @@ async function employerJson(path, options = {}) {
   return data;
 }
 
+// Navigation bar for the employer pages: My roles, and (when a role is open) that role's pages.
+// Pages call employerNav(roleId) themselves, so candidate pages never show it.
+function employerNav(roleId) {
+  const nav = document.createElement("nav");
+  nav.className = "employer-nav";
+  const links = [["/app/roles.html", "My roles"], ["/app/intake.html", "New role"]];
+  if (roleId) {
+    const q = "?role=" + encodeURIComponent(roleId);
+    links.push(["/app/brief.html" + q, "Brief and scorecard"], ["/app/dashboard.html" + q, "Candidates"],
+      ["/app/slots.html" + q, "Interview times"], ["/app/calibration.html" + q, "Calibration"],
+      ["/app/reviews.html" + q, "Review queue"], ["/app/audit.html" + q, "Audit log"]);
+  }
+  links.forEach(([href, text]) => {
+    const a = document.createElement("a");
+    a.href = href; a.textContent = text;
+    if (location.pathname + location.search === href || location.pathname === href) a.className = "here";
+    nav.appendChild(a);
+  });
+  const header = document.querySelector("header.topbar");
+  if (header) header.insertAdjacentElement("afterend", nav); else document.body.prepend(nav);
+}
+
 // Small DOM helper: create an element with text (always textContent, never innerHTML).
 function h(tag, text, className) {
   const node = document.createElement(tag);

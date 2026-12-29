@@ -33,7 +33,7 @@ def record(conn: sqlite3.Connection, candidate_id: int, outcome: str, by_human: 
         raise OutcomeError("not_found", "Candidate not found.")
     if outcome not in OUTCOMES:
         raise OutcomeError("bad_input", f"outcome must be one of: {', '.join(OUTCOMES)}.")
-    if stages.current_stage(conn, candidate) != "offer":
+    if candidate["stage"] != "offer":
         raise OutcomeError("conflict", "An outcome can be recorded only after you marked an offer for this candidate.")
     label = (by_human or "employer").strip()[:100] or "employer"
     existing = next(iter(list_rows(conn, "candidate_outcomes", candidate_id=candidate_id)), None)
