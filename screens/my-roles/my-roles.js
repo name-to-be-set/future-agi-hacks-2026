@@ -21,12 +21,16 @@
   }
 
   // One shortcut link on a card. The role id travels in the query string.
-  function shortcut(href, icon, label) {
-    return el("a", "inline-flex items-center gap-gutter-xs rounded-full bg-surface-container-lowest border border-outline-variant px-gutter-md py-gutter-xs font-label text-label-sm text-on-surface hover:bg-surface-container transition-colors duration-state-change ease-state-change", {
+  // The "review and approve" link is the one the design highlights, so it gets the glacier pill.
+  function shortcut(href, icon, label, primary) {
+    const skin = primary
+      ? "bg-glacier text-on-glacier border border-glacier-border hover:opacity-90 transition-opacity duration-state-change ease-state-change"
+      : "bg-surface-container-lowest border border-outline-variant text-on-surface hover:bg-surface-container transition-colors duration-state-change ease-state-change";
+    return el("a", `inline-flex items-center gap-gutter-xs rounded-full ${skin} px-gutter-md py-gutter-xs font-label text-label-sm`, {
       href,
       "data-design-text-token": "label-sm",
     }, [
-      el("span", `material-symbols-outlined text-label-lg${icon === "fact_check" ? " text-accent" : " text-on-surface-variant"}`, { "aria-hidden": "true", text: icon }),
+      el("span", `material-symbols-outlined text-label-lg${primary ? " text-on-glacier" : " text-on-surface-variant"}`, { "aria-hidden": "true", text: icon }),
       el("span", null, { text: label }),
     ]);
   }
@@ -85,36 +89,60 @@
       });
     }
 
+    // The design puts the button on its own row at the bottom of the card, full width.
+    const footer = el("div", "pt-gutter-sm border-t border-outline-variant flex flex-col gap-gutter-sm", {}, [
+      linkButton,
+      linkSlot,
+    ]);
+
     box.append(
-      el("div", "flex flex-wrap items-center justify-between gap-gutter-sm", {}, [
-        el("div", "flex flex-wrap items-center gap-gutter-sm", {}, [
+      el("div", "flex flex-col gap-gutter-md", {}, [
+        el("div", "flex flex-wrap items-center justify-between gap-gutter-sm", {}, [
           el("h2", "font-title text-title-lg text-on-surface", { text: role.title, "data-design-text-token": "title-lg" }),
           el("span", role.approved
             ? "inline-flex items-center rounded-full bg-pine text-on-pine border border-pine-border px-gutter-md py-gutter-xs font-label text-label-sm"
             : "inline-flex items-center rounded-full bg-frost text-on-frost border border-frost-border px-gutter-md py-gutter-xs font-label text-label-sm",
             { text: role.approved ? "Approved" : "Not approved yet", "data-design-text-token": "label-sm" }),
         ]),
-        linkButton,
+        el("p", "font-body text-body-sm text-on-surface-variant tabular-nums", { text: countsText(role, stageLabels), "data-design-text-token": "body-sm" }),
+        el("div", "flex flex-wrap items-center gap-gutter-xs", {}, [
+          shortcut(`../role-brief-scorecard/RoleBriefScorecard.html${q}`, role.approved ? "description" : "fact_check",
+            role.approved ? "Brief and scorecard" : "Review and approve the brief", !role.approved),
+          shortcut(`../candidates/Candidates.html${q}`, "group", "Candidates and scorecards"),
+          shortcut(`../interview-times/InterviewTimes.html${q}`, "calendar_month", "Interview times"),
+          shortcut(`../calibration/Calibration.html${q}`, "tune", "Calibration"),
+          shortcut(`../review-queue/ReviewQueue.html${q}`, "rate_review", "Review queue"),
+          shortcut(`../audit-log/AuditLog.html${q}`, "history", "Audit log"),
+        ]),
       ]),
-      el("p", "font-body text-body-sm text-on-surface-variant tabular-nums", { text: countsText(role, stageLabels), "data-design-text-token": "body-sm" }),
-      el("div", "flex flex-wrap items-center gap-gutter-sm pt-gutter-xs", {}, [
-        shortcut(`../role-brief-scorecard/RoleBriefScorecard.html${q}`, role.approved ? "description" : "fact_check",
-          role.approved ? "Brief and scorecard" : "Review and approve the brief"),
-        shortcut(`../candidates/Candidates.html${q}`, "group", "Candidates and scorecards"),
-        shortcut(`../interview-times/InterviewTimes.html${q}`, "calendar_month", "Interview times"),
-        shortcut(`../calibration/Calibration.html${q}`, "tune", "Calibration"),
-        shortcut(`../review-queue/ReviewQueue.html${q}`, "rate_review", "Review queue"),
-        shortcut(`../audit-log/AuditLog.html${q}`, "history", "Audit log"),
-      ]),
-      linkSlot,
+      footer,
     );
     return box;
+  }
+
+  // The four numbers in the summary row, straight from the same list the cards come from.
+  function metrics(roles) {
+    const total = roles.length;
+    const approved = roles.filter((role) => role.approved).length;
+    const finished = roles.reduce((sum, role) => sum + (role.candidates || 0), 0);
+    const links = roles.reduce((sum, role) => sum + (role.links || 0), 0);
+    const values = {
+      "metric-total": total,
+      "metric-approved": approved,
+      "metric-finished": finished,
+      "metric-links": links,
+    };
+    for (const [id, value] of Object.entries(values)) {
+      const node = document.getElementById(id);
+      if (node) node.textContent = String(value);
+    }
   }
 
   async function load() {
     try {
       const data = await employerJson("/employer/roles");
       list.replaceChildren();
+      metrics(data.roles);
       if (!data.roles.length) {
         empty.hidden = false;
         return;

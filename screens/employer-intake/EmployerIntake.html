@@ -283,7 +283,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
                 Pick the first day of work. The date must not be in the past and must be within two years.
               </p>
               <label class="inline-flex items-center gap-gutter-sm pt-gutter-xs cursor-pointer">
-                <input type="checkbox" class="rounded-sm border-outline text-primary focus:ring-accent">
+                <input id="start-flexible" type="checkbox" class="rounded-sm border-outline text-primary focus:ring-accent">
                 <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Start immediately or flexible (no fixed date)</span>
               </label>
             </div>
@@ -325,11 +325,10 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <div class="glass-card rounded-lg border border-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
               <label for="seniority" class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Seniority (optional)</label>
               <select id="seniority" class="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-on-surface focus:border-accent focus:ring-2 focus:ring-accent/30 focus:outline-none">
-                <option value>Not set</option>
+                <option value="">Not set</option>
+                <option value="fresher">Fresher</option>
                 <option value="junior">Junior</option>
-                <option value="mid">Mid-level</option>
                 <option value="senior">Senior</option>
-                <option value="lead">Lead</option>
               </select>
               <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
                 Changes only how deep the follow-up questions go. The core questions and the scoring are the same.
@@ -366,7 +365,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <!-- Let candidates ask about pay, hours, location and start date -->
             <div class="glass-card rounded-lg border border-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
               <label class="inline-flex items-center gap-gutter-sm cursor-pointer">
-                <input type="checkbox" class="rounded-sm border-outline text-primary focus:ring-accent">
+                <input id="candidate-qa" type="checkbox" class="rounded-sm border-outline text-primary focus:ring-accent">
                 <span class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Let candidates ask about pay, hours, location and start date</span>
               </label>
               <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
@@ -387,9 +386,8 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <div class="glass-card rounded-lg border border-outline-variant p-gutter-md flex flex-col gap-gutter-xs">
               <label for="interview-channel" class="font-label text-label-md text-on-surface" data-design-text-token="label-md">Interview channel</label>
               <select id="interview-channel" class="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-on-surface focus:border-accent focus:ring-2 focus:ring-accent/30 focus:outline-none">
-                <option value="typing">Typing only</option>
+                <option value="text">Typing only</option>
                 <option value="voice">Voice (browser)</option>
-                <option value="both">Typing or voice</option>
               </select>
               <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
                 Voice runs in the candidate&#39;s browser. This server never receives audio.
@@ -574,6 +572,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
 
   </div>
 
+  <script src="../common.js"></script>
   <script>
     (function () {
       var inputs = Array.prototype.slice.call(document.querySelectorAll('.quality-input'));
@@ -625,8 +624,100 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           fileStatus.textContent = fileInput.files.length + ' files selected';
         }
       });
+      // ---- Sending the form to POST /employer/intake ----
+      // The 8 quality cards are in the order of QUALITY_KEYS below (they match backend/qualities.py).
+      var QUALITY_KEYS = ['skill', 'experience', 'honesty', 'mindset', 'multitasking', 'calm', 'communication', 'collaboration'];
+      var form = document.getElementById('intake-form');
+      var status = makeStatus();
+
+      // Read a field by its id, trimmed, or "" when it is empty.
+      function field(id) {
+        var node = document.getElementById(id);
+        return node ? node.value.trim() : '';
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        submitForm();
+      });
+
+      async function submitForm() {
+        var cards = Array.prototype.slice.call(document.querySelectorAll('.quality-card'));
+        if (cards.length !== QUALITY_KEYS.length) {
+          status.show('This page is out of date: the quality cards do not match the server. Please reload.', 'error');
+          return;
+        }
+
+        var weights = {};
+        var mustHave = [];
+        cards.forEach(function (card, i) {
+          var value = parseInt(card.querySelector('.quality-input').value, 10);
+          weights[QUALITY_KEYS[i]] = Math.max(0, Math.min(100, isNaN(value) ? 0 : value));
+          if (card.querySelector('input[type="checkbox"]').checked) mustHave.push(QUALITY_KEYS[i]);
+        });
+
+        var total = Object.keys(weights).reduce(function (sum, key) { return sum + weights[key]; }, 0);
+        if (total === 0) {
+          status.show('Give at least one quality some points before sending. The total must not stay at 0 / 100.', 'error');
+          document.getElementById('qualities-grid').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+
+        var data = new FormData();
+        data.set('title', field('job-title'));
+        data.set('work_description', field('work-description'));
+        data.set('hours', field('job-hours'));
+        data.set('location', field('job-location'));
+        data.set('pay_range', field('job-pay'));
+        data.set('must_haves', field('must-haves'));
+        data.set('deal_breakers', field('deal-breakers'));
+        data.set('success_measures', field('success-look'));
+        data.set('real_task', field('real-problem'));
+        data.set('seniority', field('seniority'));
+        data.set('scenario_twist', field('sudden-change'));
+        data.set('materials', field('reading-material'));
+        data.set('interview_minutes', field('interview-length'));
+        data.set('interview_language', field('interview-language'));
+        data.set('channel', field('interview-channel') || 'text');
+        data.set('physical_requirement', field('physical-req'));
+        data.set('weights', JSON.stringify(weights));
+        data.set('must_have_qualities', JSON.stringify(mustHave));
+        data.set('candidate_qa', document.getElementById('candidate-qa').checked ? '1' : '');
+
+        // A ticked box means "no fixed date"; the server accepts the word "flexible".
+        data.set('start_date', document.getElementById('start-flexible').checked ? 'flexible' : field('job-start-date'));
+
+        // Custom attributes travel as one JSON list; the server skips empty rows.
+        var custom = Array.prototype.slice.call(document.querySelectorAll('#custom-attrs-list > div')).map(function (row) {
+          var pair = row.querySelectorAll('input');
+          return { name: pair[0].value.trim(), value: pair[1].value.trim() };
+        }).filter(function (row) { return row.name || row.value; });
+        data.append('custom_fields', JSON.stringify(custom));
+
+        var files = document.getElementById('file-upload').files;
+        for (var i = 0; i < files.length; i++) data.append('files', files[i]);
+
+        status.show('Sending... reading pictures can take a few seconds.', 'info');
+        try {
+          var body = await employerJson('/employer/intake', { method: 'POST', body: data });
+          if (body.status === 'needs_info') {
+            status.show('Please answer these first, then press Send again: ' + body.questions.join(' | '), 'error');
+            return;
+          }
+          status.show('Saved as role ' + body.role_id + '. Next: write and approve the role brief.', 'ok');
+          // Next step in the flow: the brief and scorecard for this new role.
+          setTimeout(function () {
+            location.href = '../role-brief-scorecard/RoleBriefScorecard.html?role=' + body.role_id;
+          }, 900);
+        } catch (error) {
+          status.show(errorMessage(error), 'error');
+        }
+      }
     })();
   </script>
+
+
+</body></html>
 
 
 </body></html>

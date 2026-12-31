@@ -23,6 +23,8 @@ PAGES = [
     "calibration/Calibration.html",
     "review-queue/ReviewQueue.html",
     "audit-log/AuditLog.html",
+    "candidate-interview/CandidateInterview.html",
+    "candidate-interview-session/CandidateInterviewSession.html",
 ]
 
 SCRIPTS = [
@@ -30,6 +32,8 @@ SCRIPTS = [
     "my-roles/my-roles.js",
     "role-brief-scorecard/brief.js",
     "candidates/candidates.js",
+    "candidate-interview/candidate-interview.js",
+    "candidate-interview-session/candidate-interview-session.js",
 ]
 
 
@@ -52,6 +56,13 @@ WIRED_PAGES = [
     "candidates/Candidates.html",
 ]
 
+# The candidate pages are wired too, but with plain fetch: a candidate has no employer token and
+# must never be prompted for one.
+CANDIDATE_PAGES = [
+    "candidate-interview/CandidateInterview.html",
+    "candidate-interview-session/CandidateInterviewSession.html",
+]
+
 
 @pytest.mark.parametrize("name", PAGES + SCRIPTS)
 def test_design_resource_is_served(name):
@@ -64,6 +75,20 @@ def test_a_wired_page_loads_the_shared_helper(name):
     """Without common.js the page would send no employer token and every call would fail as 401."""
     source = (SCREENS / name).read_text(encoding="utf-8")
     assert '<script src="../common.js"></script>' in source, name
+
+
+@pytest.mark.parametrize("name", CANDIDATE_PAGES)
+def test_a_candidate_page_never_sends_the_employer_token(name):
+    """A candidate opens the link in their own browser; asking them for an employer token would
+    break the interview, and sending one would leak it to whoever holds the link."""
+    html = (SCREENS / name).read_text(encoding="utf-8")
+    folder = name.rsplit("/", 1)[0]
+    # Every candidate page keeps its script next to it, named after its folder.
+    script = SCREENS / folder / (folder.rsplit("/", 1)[-1] + ".js")
+    assert '<script src="../common.js"></script>' in html, name
+    source = html + "\n" + script.read_text(encoding="utf-8")
+    for forbidden in ("employerFetch", "employerPost", "employer_token", "X-Employer-Token"):
+        assert forbidden not in source, f"{name} must not touch the employer token ({forbidden})"
 
 
 @pytest.mark.parametrize("name", PAGES + SCRIPTS)
@@ -82,6 +107,10 @@ PAGE_SCRIPTS = {
     "my-roles/MyRoles.html": ["my-roles/my-roles.js"],
     "role-brief-scorecard/RoleBriefScorecard.html": ["role-brief-scorecard/brief.js"],
     "candidates/Candidates.html": ["candidates/candidates.js"],
+    "candidate-interview/CandidateInterview.html": ["candidate-interview/candidate-interview.js"],
+    "candidate-interview-session/CandidateInterviewSession.html": [
+        "candidate-interview-session/candidate-interview-session.js"
+    ],
 }
 
 
