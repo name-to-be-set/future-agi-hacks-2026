@@ -85,3 +85,9 @@ def health() -> dict:
 # Mounted last so it never hides an API route.
 app.mount("/app", StaticFiles(directory=Path(__file__).resolve().parent.parent / "frontend", html=True),
           name="frontend")
+
+# The redesigned pages from Stitch, served next to the old ones so both can be compared.
+# e.g. http://127.0.0.1:8000/design/my-roles/MyRoles.html
+_design = Path(__file__).resolve().parent.parent / "screens"
+if _design.is_dir():
+    app.mount("/design", StaticFiles(directory=_design, html=True), name="design")

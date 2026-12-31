@@ -262,3 +262,13 @@ def test_routes_need_the_employer_token(client, role_id, monkeypatch):
     monkeypatch.setenv("EMPLOYER_TOKEN", "secret")
     assert client.get(f"{BASE}/{role_id}/samples").status_code == 401
     assert client.get(f"{BASE}/{role_id}/samples", headers={"X-Employer-Token": "secret"}).status_code == 200
+
+
+# ---- the page ----
+def test_page_asks_for_a_scorecard_before_the_run_button_works():
+    """Without a scorecard the run answers 409 on the click, so the page must say so before it happens."""
+    from pathlib import Path
+    source = (Path(__file__).resolve().parent.parent / "frontend" / "calibration.html").read_text(encoding="utf-8")
+    assert "/employer/brief/" in source   # the page asks the server whether this role has a scorecard
+    assert 'id="run-note"' in source      # and explains the missing piece next to the button
+    assert "updateRunState" in source

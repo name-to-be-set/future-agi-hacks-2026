@@ -31,6 +31,7 @@
     <p><button id="add">Add sample</button></p>
   </div>
   <div id="samples"></div>
+  <p id="run-note" class="hint"></p>
   <p><button id="run">Run the agent's scorer on all samples</button></p>
   <div id="summary"></div>
   <div id="table"></div>
@@ -126,14 +127,38 @@
 
   async function load() {
     try {
-      const samples = await call("GET", `/employer/calibration/${roleId}/samples`);
+      // The scorer judges each sample against this role's scorecard, so ask whether one exists yet.
+      const [samples, plan] = await Promise.all([
+        call("GET", `/employer/calibration/${roleId}/samples`),
+        call("GET", `/employer/brief/${roleId}`)]);
       document.getElementById("samples").replaceChildren(...samples.samples.map(sampleCard));
-      document.getElementById("run").disabled = samples.samples.length < samples.min_to_run;
       document.getElementById("add").disabled = samples.samples.length >= samples.max_samples;
       renderResults((await call("GET", `/employer/calibration/${roleId}/results`)).results);
       document.getElementById("references").replaceChildren(...(await call("GET", `/employer/calibration/${roleId}/references`)).references.map(referenceCard));
-      setStatus("Ready. Add " + samples.min_to_run + " to " + samples.max_samples + " samples, then run the comparison.");
+      updateRunState(samples, plan);
     } catch (error) { setStatus(error.message, "error"); }
+  }
+
+  // The run button only works with a scorecard and enough samples; say what is missing instead of
+  // failing on the click with a 409 the employer cannot act on from this page.
+  function updateRunState(samples, plan) {
+    const button = document.getElementById("run");
+    const note = document.getElementById("run-note");
+    const enough = samples.samples.length >= samples.min_to_run;
+    const hasScorecard = !!plan.scorecard;
+    button.disabled = !enough || !hasScorecard;
+    note.replaceChildren();
+    if (!hasScorecard) {
+      note.append("The scorer scores against this role's scorecard, and this role has none yet. ");
+      const link = h("a", "Create the brief and scorecard");
+      link.href = "/app/brief.html?role=" + encodeURIComponent(roleId);
+      note.append(link, document.createTextNode(". Your samples and reference answers are saved and stay here."));
+      setStatus("This role has no brief and scorecard yet, so the comparison cannot run.", "error");
+    } else if (enough) {
+      setStatus("Ready. Run the comparison below; it can take a minute.");
+    } else {
+      setStatus("Ready. Add " + samples.min_to_run + " to " + samples.max_samples + " samples, then run the comparison.");
+    }
   }
 
   // One number box per quality.

@@ -69,6 +69,14 @@ frontend/fairness.html       Fairness report page (fairness.html?role=ID) with a
 frontend/dashboard.html      Ranked list (names hidden) + decision buttons
 frontend/candidate.html      One candidate: scores, reasons, quotes, flags, transcript, decisions, message drafting
 
+screens/                     The Stitch redesign, served at /design (see the "Stitch redesign" note at the end of this file)
+screens/common.js            Shared helper for the redesign: employerFetch/employerJson/employerPost, h()/el(), param()/requireRole(), makeStatus(), STAGE_ORDER
+screens/my-roles/MyRoles.html + my-roles.js         Role cards from GET /employer/roles, create interview link
+screens/employer-intake/EmployerIntake.html         Intake form, submits itself (the JavaScript is inline at the bottom of the page)
+screens/role-brief-scorecard/RoleBriefScorecard.html + brief.js   Read, edit, generate, approve the brief and scorecard, create the link
+screens/candidates/Candidates.html + candidates.js  Stage pills, ranked table, decisions, bulk messages, assistant
+screens/home, interview-times, calibration, review-queue, audit-log    Downloaded but not wired yet (static)
+
 prompts/                     One text file per LLM prompt: read_document, extract_claimed_skills (verification), core_rules, generate_brief, read_image, extract_evidence, followup,
                              summarize_turns, consistency, score, check, draft_message, judge_faithfulness, json_retry
 knowledge/                   Drop reference .txt/.pdf here (theory PDF, problem statement); loaded into the knowledge base
@@ -370,4 +378,14 @@ Roadmap phase 7 (failure drills, outcomes): outcomes.py, outcomes.html, close_ab
 Real messy eval run (after phase 7): 6 interviews, all checks PASS. See the note under phase 3 for the numbers. The faithfulness judge was not run in it.
 Roadmap phase 6 finished: retry rule (candidate''s own failure to answer is recorded, flagged and sent to review; network errors never count) and employer-set interview language. 945 tests pass. Real LLM: Hindi role generated Hindi questions plus the employer''s Hindi twist, and extracted word-for-word Hindi quotes. Known limits: page text, buttons, notices, messages and score reasons stay English; instruction-attempt detection (INJECTION regex) and the redaction of gender or college words are English only, so a Hindi answer is only redacted for emails, phone numbers and the exact name given. Not verified: a full Hindi interview end to end, and the pages in a real browser.
 Uptime monitors: HEAD is now allowed on / (plain 200) and /health (200, empty body); GET / still redirects. Checked against a real uvicorn server (HEAD / 200, HEAD /health 200, POST /health 405). Point UptimeRobot at /health. Not deployed: nothing was committed or pushed.
+Stitch redesign (screens/): 9 screens downloaded from the Stitch project "Website Frontend Redesign" (9456038413083804223) with `npx @google/stitch download screen <id> --project <id> --html`. Served NEXT TO the old front end at /design (main.py mounts screens/ when it exists); /app is unchanged and all old tests still pass.
+  Wired so far (the core flow): screens/common.js (employerFetch/employerJson/employerPost, h/el, param/requireRole, makeStatus, STAGE_ORDER), my-roles/my-roles.js, role-brief-scorecard/brief.js, candidates/candidates.js, and the submit handler inside employer-intake/EmployerIntake.html.
+  page -> API: MyRoles.html -> GET /employer/roles, POST /employer/link/{id}          EmployerIntake.html -> POST /employer/intake (multipart)
+             RoleBriefScorecard.html -> GET/POST /employer/{brief|generate|approve|link}/{id}, PUT /employer/brief/{id}
+             Candidates.html -> GET /report/{role}, POST /decision/{id}, POST /message/bulk/preview|send, POST /employer/assistant/{role}/chat + .../actions/{id}/confirm|cancel
+  NOT wired yet: home, interview-times, calibration, review-queue, audit-log (still static mockups).
+  Design vs backend mismatches found and fixed in the screens: seniority offered mid/lead (backend: fresher|junior|senior); channel offered typing/both (backend: text|voice); bulk kinds offered physical/offer (backend: shortlist|not_selected|schedule|reminder); My Roles, Brief, Candidates and the intake form shipped with hardcoded fake roles and an empty state only, so the role cards, brief/scorecard display, approve/link buttons and the ranked candidate table were built.
+  tests/test_design_pages.py (56 tests): the 9 pages + 4 scripts are served, wired pages load common.js, every called route exists in the OpenAPI schema, no innerHTML with an interpolation, no leftover sample data, and every getElementById target exists on the page. Full run: 1304 tests pass.
+  Checked in a real browser (headless Chrome --dump-dom): My Roles renders 3 role cards from the API, the brief page renders the brief + 9 scorecard weights + approval state for role 1, Candidates renders 7 stage pills with counts and a 1-row table with 3 decision buttons, the intake page loads with 8 quality cards; no JS console errors (only the Tailwind CDN production warning).
+  NOT verified: clicking the buttons (generate/approve/create link/decide/bulk send/assistant) in a real browser - only the request payloads were checked, by replaying the exact intake body against a throwaway database (ok / needs_info / all-zero weights 400).
 
