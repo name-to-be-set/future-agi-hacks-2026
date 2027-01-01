@@ -22,3 +22,4 @@
 - **Protect Existing Behavior:** Before editing shared components, API endpoints, or database schemas, check where else they are imported across the codebase so existing features do not break.
 - **Run Existing Checks:** After making changes, run the project's existing linter, type-checker, and test suite (e.g., `npm run lint`, `npm run typecheck`, `pytest`) alongside your new button tests to confirm zero regressions.
 - **Environment & Secrets Safety:** Never read, print, modify, or commit `.env` files, API keys, or credentials. If a new environment variable is needed, add a placeholder to `.env.example` and ask the user to set the real value.
+before creating any new switch or creationg any neew frontenfd thing match it with nearby themes aand colour also match it with every page there is present
