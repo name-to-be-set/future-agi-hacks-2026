@@ -1,7 +1,7 @@
 <!DOCTYPE html><html lang="en"><head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Employer Intake — AI Hiring Agent</title>
+  <title>Employer Intake â€” AI Hiring Agent</title>
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script id="tailwind-config" data-stitch-original-src="ca24a0469159367e===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
 globalThis.tailwind = globalThis.tailwind || {};
@@ -563,7 +563,13 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           <div class="pt-gutter-sm">
             <button type="submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center rounded-full bg-accent text-on-accent px-gutter-xl py-gutter-md font-label text-label-lg shadow-sm transition-transform duration-state-change ease-state-change hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               <span data-design-text-token="label-lg">Send</span>
-            </button>
+            
+          <button type="button" id="generate-random-btn"
+                  class="inline-flex items-center justify-center rounded-full bg-surface-container-lowest border border-outline-variant px-gutter-lg py-gutter-sm font-label text-label-md text-on-surface hover:bg-surface-container transition-colors duration-state-change ease-state-change hover:-translate-y-0.5"
+                  onclick="generateRandomQualities()">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">dice</span>
+            <span>Generate random</span>
+          </button></button>
           </div>
         </section>
 

@@ -151,7 +151,13 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 18px rgba(22, 20, 22, 0.05);
     }
   </style>
-</head>
+<!-- Summary Metrics Row -->
+<div class="px-page-margin md:px-gutter-xl py-gutter-md flex items-center justify-between gap-gutter-md">
+  <span id="metric-total" class="font-headline text-headline-md text-on-surface tabular-nums">0</span>
+  <span id="metric-approved" class="font-headline text-headline-md text-on-pine tabular-nums">0</span>
+  <span id="metric-finished" class="font-headline text-headline-md text-on-glacier tabular-nums">0</span>
+  <span id="metric-links" class="font-headline text-headline-md text-on-surface tabular-nums">0</span>
+</div></head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-accent-container selection:text-on-accent-container">
   <div class="min-h-screen flex flex-col">
 
@@ -286,6 +292,18 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             </div>
 
             <div id="published-slots-list" class="flex flex-col gap-gutter-sm"></div>
+      <!-- Role Cards Grid -->
+      <div id="roles-list" class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md items-stretch">
+        <!-- One card per real role, rendered by my-roles.js -->
+        <p id="roles-loading" class="font-body text-body-md text-on-surface-variant">Loading your roles...</p>
+        <div id="roles-empty" class="glass-card rounded-lg border border-outline-variant p-gutter-lg flex items-center gap-gutter-sm" hidden>
+          <span class="material-symbols-outlined text-title-lg text-on-glacier" aria-hidden="true">info</span>
+          <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">
+            You have no roles yet. Create one to write a brief and open interviews.
+          </p>
+        </div>
+      </div>
+
           </div>
 
           <div class="group glass-card rounded-lg border border-outline-variant overflow-hidden shadow-sm flex flex-col">
@@ -337,4 +355,5 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   </script>
 
 
+<script src="../common.js"></script>
 </body></html>

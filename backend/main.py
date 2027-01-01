@@ -63,12 +63,12 @@ def home(request: Request) -> Response:
     """Send the bare server address to the home page, so the public link does not show "Not Found".
 
     Input: none.
-    Output: a redirect to /app/index.html for GET. A HEAD request (used by uptime monitors) gets a plain 200 with no body,
+    Output: a redirect to /design/home/Home.html for GET. A HEAD request (used by uptime monitors) gets a plain 200 with no body,
     because some monitors treat a redirect as a failure.
     """
     if request.method == "HEAD":
         return Response(status_code=200)
-    return RedirectResponse("/app/index.html")
+    return RedirectResponse("/design/home/Home.html")
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])

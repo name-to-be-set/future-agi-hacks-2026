@@ -31,7 +31,7 @@ def test_health_rejects_post():
 def test_bare_address_redirects_to_the_home_page():
     """Opening http://host:8000/ should lead to the home page, not a 404."""
     response = client.get("/", follow_redirects=False)
-    assert response.status_code in (302, 307) and response.headers["location"] == "/app/index.html"
+    assert response.status_code in (302, 307) and response.headers["location"] == "/design/home/Home.html"
     assert client.get("/").status_code == 200
 
 def test_head_on_health_is_allowed_and_has_no_body():
