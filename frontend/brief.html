@@ -34,7 +34,9 @@
 </main>
 <script src="/app/common.js"></script>
 <script>
-  // Keys must match backend/qualities.py and backend/scorecard.py (PLAN_STATES).
+  // Keys must match backend/qualities.py and backend/scorecard.py (SCORED_QUALITIES, EVIDENCE_ONLY_QUALITIES).
+  const SCORED_QUALITIES = ["skill", "experience", "multitasking", "communication", "collaboration"];
+  const EVIDENCE_ONLY_QUALITIES = ["honesty", "mindset", "calm"];
   const PLAN_STATES = ["BACKGROUND", "SKILL_TASK", "CONSISTENCY", "SITUATIONS", "MULTITASK"];
   const BRIEF_LISTS = ["responsibilities", "must_haves", "nice_to_haves", "deal_breakers", "unknowns"];
 
@@ -93,21 +95,93 @@
     const h2b = document.createElement("h2");
     h2b.textContent = "Scorecard";
     content.appendChild(h2b);
-    for (const [key, q] of Object.entries(card.qualities)) {
+
+    // ---- Scored qualities (5) with weights ----
+    const h2s = document.createElement("h3");
+    h2s.textContent = "Scored qualities (each weighted, total must be 100%)";
+    content.appendChild(h2s);
+
+    // Calculate current weight total
+    function computeWeightTotal() {
+      let total = 0;
+      for (const key of SCORED_QUALITIES) {
+        const w = Number(fields.weights[key]?.value || 0);
+        total += w;
+      }
+      return total;
+    }
+
+    // Show each scored quality with a weight input and evidence textarea
+    for (const key of SCORED_QUALITIES) {
+      const q = card.scored_qualities[key];
       const box = document.createElement("div");
       box.className = "quality";
+
       const title = document.createElement("strong");
       title.textContent = q.name;
       box.appendChild(title);
+
       const weightLabel = document.createElement("label");
-      weightLabel.textContent = "Weight (%) ";
+      weightLabel.textContent = "Weight (%): ";
       const weight = document.createElement("input");
-      weight.type = "number"; weight.min = 0; weight.step = "any";
-      weight.value = card.weights[key];
+      weight.type = "number";
+      weight.min = 0;
+      weight.step = "any";
+      // Set default or current weight; will be normalized later
+      weight.value = card.weights[key] || "";
       weightLabel.appendChild(weight);
       box.appendChild(weightLabel);
+
+      // Show a warning if total will exceed 100
+      weight.addEventListener("input", () => {
+        const total = computeWeightTotal();
+        const warning = box.querySelector(".weight-warning") || _makeWarning(box, total);
+        warning.textContent = `Running total: ${total}% — must total 100%`;
+      });
+
       fields.weights[key] = weight;
-      fields.evidence[key] = addTextarea(box, "What good evidence looks like", "(one per line)", q.good_evidence, 3);
+
+      const evidenceBox = document.createElement("div");
+      evidenceBox.className = "evidence-box";
+      const evidenceTitle = document.createElement("strong");
+      evidenceTitle.textContent = "Good evidence:";
+      evidenceBox.appendChild(evidenceTitle);
+      const evidence = addTextarea(evidenceBox, "", "(one per line)", q.good_evidence, 3);
+      box.appendChild(evidenceBox);
+
+      content.appendChild(box);
+    }
+
+    // ---- Evidence-only checks (3) — no weights, show level ----
+    const h2e = document.createElement("h3");
+    h2e.textContent = "Evidence-only checks (informational, no score or weight)";
+    content.appendChild(h2e);
+
+    for (const key of EVIDENCE_ONLY_QUALITIES) {
+      const ev = card.evidence_only[key] || {};
+      const level = ev.level || "insufficient";
+      const box = document.createElement("div");
+      box.className = "quality";
+
+      const title = document.createElement("strong");
+      title.textContent = key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+      box.appendChild(title);
+
+      const levelText = document.createElement("span");
+      const levelMap = { sufficient: "Sufficient evidence", partial: "Partial evidence", insufficient: "Insufficient evidence" };
+      levelText.textContent = levelMap[level] || level;
+      levelText.className = "hint";
+      box.appendChild(levelText);
+
+      // Show quotes if available
+      const quotes = ev.quotes || [];
+      if (quotes.length > 0) {
+        const quotesDiv = document.createElement("div");
+        quotesDiv.className = "hint small";
+        quotesDiv.textContent = `Quotes: ${quotes.length} cited`;
+        box.appendChild(quotesDiv);
+      }
+
       content.appendChild(box);
     }
 
@@ -119,9 +193,22 @@
     }
   }
 
+  function _makeWarning(parent, total) {
+    const warn = document.createElement("span");
+    warn.className = "weight-warning";
+    parent.appendChild(warn);
+    return warn;
+  }
+
   function refreshControls() {
     const ready = plan && plan.brief && plan.scorecard;
-    buttons.save.hidden = !ready;
+    // Check if weight total is 100% (allow small floating tolerance)
+    let weightOk = true;
+    if (plan.scorecard && plan.scorecard.weights) {
+      const total = Object.values(plan.scorecard.weights).reduce((a, b) => a + b, 0);
+      weightOk = Math.abs(total - 100) < 0.01;
+    }
+    buttons.save.hidden = !ready || !weightOk;
     buttons.approve.hidden = !ready || plan.approved;
     buttons.makeLink.hidden = !ready || !plan.approved;
     if (!ready) {
@@ -157,11 +244,35 @@
   function collectEdits() {
     const brief = { summary: fields.brief.summary.value.trim() };
     for (const key of BRIEF_LISTS) brief[key] = toLines(fields.brief[key]);
-    const scorecard = { qualities: {}, weights: {}, question_plan: {} };
-    for (const [key, q] of Object.entries(plan.scorecard.qualities)) {
-      scorecard.qualities[key] = { name: q.name, good_evidence: toLines(fields.evidence[key]) };
-      scorecard.weights[key] = Number(fields.weights[key].value);
+    // Collect weights only for scored qualities
+    const weights = {};
+    let total = 0;
+    for (const key of SCORED_QUALITIES) {
+      const w = Number(fields.weights[key]?.value || 0);
+      weights[key] = w;
+      total += w;
     }
+    // Normalize weights so they sum to 100
+    if (total > 0) {
+      for (const key of SCORED_QUALITIES) {
+        weights[key] = Math.round(weights[key] * 100 / total * 100) / 100;  // round to 2 decimals
+      }
+    }
+    // Collect evidence-only check levels/quotes
+    const evidence_only = {};
+    for (const key of EVIDENCE_ONLY_QUALITIES) {
+      const boxes = document.querySelectorAll(`.quality[data-key="${key}"]`);
+      // Actually, evidence-only checks don't have editable fields in this UI;
+      // we just pass through whatever the loaded state had.
+      // For now, keep the existing levels from the plan.
+      const ev = plan.scorecard.evidence_only[key];
+      if (ev) evidence_only[key] = {
+        level: ev.level,
+        quotes: ev.quotes || [],
+        turns: ev.turns || [],
+      };
+    }
+    const scorecard = { weights, evidence_only, question_plan: {} };
     for (const state of PLAN_STATES) scorecard.question_plan[state] = toLines(fields.questions[state]);
     return { brief, scorecard };
   }

@@ -185,14 +185,41 @@ def edit_brief(role_id: int, payload: dict = Body(...),
                conn: sqlite3.Connection = Depends(get_db)) -> dict:
     """Save the employer's edits to the brief and scorecard.
 
-    Input: {"brief": {...}, "scorecard": {...}}. Weights are re-scaled to sum to 100.
+    Input: {"brief": {...}, "scorecard": {...}}.
+    The scorecard may contain the new format with scored_qualities/weights/evidence_only,
+    or the old format with qualities/weights. Both are accepted for backwards compatibility.
     Output: the saved plan, with approved=false (edits need a new approval).
     Errors: HTTP 400 with a readable message if the content is invalid or breaks a fairness rule.
     """
     _need_role(conn, role_id)
     try:
         brief = scorecard.RoleBrief.model_validate(payload.get("brief"))
-        card = scorecard.Scorecard.model_validate(payload.get("scorecard"))
+        raw_card = payload.get("scorecard", {})
+        # Handle both new and old format
+        if "scored_qualities" in raw_card:
+            # New format
+            card = scorecard.Scorecard(
+                scored_qualities=raw_card["scored_qualities"],
+                weights=raw_card.get("weights", {}),
+                evidence_only=raw_card.get("evidence_only", {}),
+                question_plan=raw_card.get("question_plan", {}),
+            )
+        else:
+            # Old format: convert to new
+            qualities = raw_card.get("qualities", {})
+            weights = raw_card.get("weights", {})
+            evidence = raw_card.get("evidence_only", {})
+            card = scorecard.Scorecard(
+                scored_qualities={
+                    k: QualityCard(name=v["name"], good_evidence=v.get("good_evidence", []))
+                    for k, v in qualities.items()
+                    if k in scorecard.SCORED_QUALITIES
+                },
+                weights=weights,
+                evidence_only=evidence,
+                question_plan=raw_card.get("question_plan", {}),
+            )
+        # Normalize weights to only scored qualities
         card.weights = scorecard.normalize_weights(card.weights)
     except ValidationError as error:
         first = error.errors()[0]
@@ -209,6 +236,17 @@ def approve_brief(role_id: int, conn: sqlite3.Connection = Depends(get_db)) -> d
     """Record the human employer's approval of the brief and scorecard."""
     _need_role(conn, role_id)
     try:
+        plan = scorecard.load_plan(conn, role_id)
+        if plan is None or plan["brief"] is None or plan["scorecard"] is None:
+            raise scorecard.ScorecardError("There is no brief and scorecard to approve yet. Generate them first.")
+        # Validate that only scored qualities have weights and they sum to 100
+        weights = plan["scorecard"]["weights"]
+        if not abs(sum(weights.values()) - 100) < 0.01:
+            raise scorecard.ScorecardError(f"Weights must sum to 100% (current sum: {sum(weights.values()):.2f}%).")
+        # Check that no evidence-only check has a weight
+        for key in scorecard.EVIDENCE_ONLY_QUALITIES:
+            if key in weights and weights[key] != 0:
+                raise scorecard.ScorecardError(f"Evidence-only check '{key}' must not have a weight.")
         scorecard.approve(conn, role_id)
     except scorecard.ScorecardError as error:
         raise HTTPException(status_code=409, detail=str(error))

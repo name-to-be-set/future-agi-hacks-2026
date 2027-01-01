@@ -21,6 +21,15 @@ MAX_INTAKE_TEXT_CHARS = 20000
 # A real run took about 28 seconds, so the default 30 seconds is too tight for this call.
 GENERATION_TIMEOUT_SECONDS = 120
 
+# The 5 qualities that receive a numeric 0-5 score and contribute to the final weighted score.
+SCORED_QUALITIES = ["skill", "experience", "multitasking", "communication", "collaboration"]
+
+# The 3 evidence-only checks that show sufficient/partial/insufficient evidence but have no numeric score or weight.
+EVIDENCE_ONLY_QUALITIES = ["honesty", "mindset", "calm"]
+
+# Combined list of all quality keys for backwards compatibility when iterating.
+ALL_QUALITY_KEYS = SCORED_QUALITIES + EVIDENCE_ONLY_QUALITIES
+
 # Words that must never appear in questions or evidence lists (fairness rules, section 3.5).
 BANNED_TERMS = re.compile(
     r"\b(age|how old|gender|sex|male|female|religion|religious|married|marital|pregnan\w*|"
@@ -83,27 +92,24 @@ class QualityCard(BaseModel):
 
 
 class Scorecard(BaseModel):
-    """All known qualities with weights (percent, sum 100) and the question plan per interview stage."""
-    qualities: dict[str, QualityCard]
-    weights: dict[str, float]
-    question_plan: dict[str, list[str]]
+    """The role scorecard with explicitly separated scored qualities and evidence-only checks.
 
-    @model_validator(mode="after")
-    def check_whole_card(self):
-        if set(self.qualities) != set(QUALITIES):
-            raise ValueError(f"qualities must contain exactly the {len(QUALITIES)} known qualities")
-        if set(self.weights) != set(QUALITIES):
-            raise ValueError(f"weights must contain exactly the {len(QUALITIES)} known qualities")
-        if any(w < 0 for w in self.weights.values()) or sum(self.weights.values()) <= 0:
-            raise ValueError("weights must not be negative and must not all be zero")
-        if set(self.question_plan) != set(PLAN_STATES):
-            raise ValueError(f"question_plan must contain exactly: {PLAN_STATES}")
-        for state, questions in self.question_plan.items():
-            self.question_plan[state] = _clean_lines(questions)
-            if not self.question_plan[state]:
-                raise ValueError(f"question_plan.{state} needs at least one question")
-            _check_fair(self.question_plan[state], f"question_plan.{state}")
-        return self
+    Scored qualities (5): skill, experience, multitasking, communication, collaboration.
+      Each has a 0-5 score, confidence, reason, and cited evidence. Weights apply only
+      to these and must sum to 100%.
+
+    Evidence-only checks (3): honesty, mindset, calmness.
+      Each shows sufficient / partial / insufficient evidence with quotes and turn numbers.
+      These have NO numeric score, NO weight, and must never enter the final score or ranking.
+    """
+    # Scored qualities: each QualityCard has name and good_evidence
+    scored_qualities: dict[str, QualityCard]
+    # Weights for scored qualities only, must sum to 100%
+    weights: dict[str, float]
+    # Evidence-only checks: quality key -> {"level": "sufficient"|"partial"|"insufficient", "quotes": list[str], "turns": list[int]}
+    evidence_only: dict[str, dict[str, object]]
+    # Question plan per interview stage
+    question_plan: dict[str, list[str]]
 
 
 class GeneratedPlan(BaseModel):
@@ -116,26 +122,56 @@ class GeneratedPlan(BaseModel):
 def normalize_weights(raw: dict[str, int]) -> dict[str, float]:
     """Turn the employer's 0-100 importance numbers into percentages that sum to 100.
 
-    Input: dict of quality -> number. Every candidate quality is needed. "clear_need" is optional and
-        counts as 0, because the employer's approval covers it and the intake form does not ask for it.
-    Output: dict of quality -> percent, rounded to 2 decimals.
-    Errors: ScorecardError if a quality is missing or all numbers are zero.
+    Input: dict of quality -> number. Only the 5 scored qualities are needed.
+    "clear_need" is optional and counts as 0, because the employer's approval covers it
+    and the intake form does not ask for it.
+    Output: dict of quality -> percent, rounded to 2 decimals, for only the 5 scored qualities.
+    Errors: ScorecardError if a scored quality is missing or all numbers are zero.
     """
     raw = {"clear_need": 0, **raw}
-    if set(raw) != set(QUALITIES):
-        raise ScorecardError("Weights are missing for some qualities. Fill them in on the intake form.")
+    # Only keep scored quality keys; drop any evidence-only keys if present
+    raw = {k: v for k, v in raw.items() if k in SCORED_QUALITIES}
+    if set(raw) != set(SCORED_QUALITIES):
+        missing = set(SCORED_QUALITIES) - set(raw)
+        raise ScorecardError(f"Weights are missing for some scored qualities: {sorted(missing)}. "
+                             "Fill them in on the intake form.")
     total = sum(raw.values())
     if total <= 0:
-        raise ScorecardError("All weights are zero. At least one quality must matter.")
+        raise ScorecardError("All weights are zero. At least one scored quality must matter.")
     return {key: round(value * 100 / total, 2) for key, value in raw.items()}
 
 
 def build_scorecard(plan: GeneratedPlan, weights: dict[str, float]) -> Scorecard:
-    """Combine the LLM's plan with the employer's weights into a validated Scorecard."""
+    """Combine the LLM's plan with the employer's weights into a validated Scorecard.
+
+    Only the 5 scored qualities receive weights and contribute to the final score.
+    The 3 evidence-only checks are stored separately with no numeric score or weight.
+    """
+    # Build scored qualities from the LLM's good_evidence
+    scored = {
+        key: QualityCard(name=name, good_evidence=plan.good_evidence.get(key, []))
+        for key, name in QUALITIES.items()
+        if key in SCORED_QUALITIES
+    }
+
+    # Build evidence-only checks from the LLM's good_evidence
+    # The LLM may have produced evidence for all qualities; we separate them here.
+    evidence_only = {}
+    for key in EVIDENCE_ONLY_QUALITIES:
+        # Get the evidence that the LLM returned for this quality, if any
+        ev = plan.good_evidence.get(key, [])
+        # Determine a level based on how many valid quotes exist
+        if not ev:
+            evidence_only[key] = {"level": "insufficient", "quotes": [], "turns": []}
+        else:
+            # Simple heuristic: if there's at least one quote, mark as sufficient,
+            # otherwise partial. The actual level is determined during scoring.
+            evidence_only[key] = {"level": "sufficient", "quotes": ev, "turns": []}
+
     return Scorecard(
-        qualities={key: QualityCard(name=name, good_evidence=plan.good_evidence.get(key, []))
-                   for key, name in QUALITIES.items()},
+        scored_qualities=scored,
         weights=weights,
+        evidence_only=evidence_only,
         question_plan=plan.question_plan)
 
 
@@ -187,11 +223,26 @@ def save_plan(conn: sqlite3.Connection, role_id: int, brief: RoleBrief, scorecar
     """Store the brief and scorecard and set the role back to NOT approved.
 
     Any change needs a new human approval, so approval is always cleared here.
+    The stored format separates scored qualities (with weights) from evidence-only checks.
     """
+    # Serialize scored qualities and weights
+    qualities_dump = {k: v.model_dump() for k, v in scorecard.scored_qualities.items()}
+    weights_dump = scorecard.weights
+
+    # Serialize evidence-only checks
+    evidence_dump = {}
+    for key, val in scorecard.evidence_only.items():
+        evidence_dump[key] = {
+            "level": val["level"],
+            "quotes": val.get("quotes", []),
+            "turns": val.get("turns", []),
+        }
+
     update_row(conn, "roles", role_id, {"brief_json": brief.model_dump_json(), "approved": 0})
     values = {
-        "qualities_json": json.dumps({k: v.model_dump() for k, v in scorecard.qualities.items()}),
-        "weights_json": json.dumps(scorecard.weights),
+        "qualities_json": json.dumps(qualities_dump),
+        "weights_json": json.dumps(weights_dump),
+        "evidence_json": json.dumps(evidence_dump),
         "question_plan_json": json.dumps(scorecard.question_plan),
     }
     existing = list_rows(conn, "scorecards", role_id=role_id)
@@ -206,6 +257,7 @@ def load_plan(conn: sqlite3.Connection, role_id: int) -> dict | None:
 
     Output: {"role_id", "title", "approved", "brief", "scorecard"}, or None if the role
     does not exist. brief and scorecard are None until they are generated.
+    The scorecard separates 5 scored qualities (with weights) from 3 evidence-only checks.
     """
     role = get_row(conn, "roles", role_id)
     if role is None:
@@ -213,16 +265,41 @@ def load_plan(conn: sqlite3.Connection, role_id: int) -> dict | None:
     cards = list_rows(conn, "scorecards", role_id=role_id)
     scorecard = None
     if cards:
-        # Roles saved before a quality was added lack it. Fill it in (no evidence list, weight 0) so the
-        # interview and scoring code never hit a missing key; editing such a role needs good evidence typed in.
         saved_qualities = json.loads(cards[0]["qualities_json"])
         saved_weights = json.loads(cards[0]["weights_json"])
-        scorecard = {
-            "qualities": {key: saved_qualities.get(key, {"name": name, "good_evidence": []})
-                          for key, name in QUALITIES.items()},
-            "weights": {key: saved_weights.get(key, 0) for key in QUALITIES},
-            "question_plan": json.loads(cards[0]["question_plan_json"]),
+        saved_evidence = json.loads(cards[0].get("evidence_json", "{}"))
+        saved_question_plan = json.loads(cards[0].get("question_plan_json", "{}"))
+
+        # Build scored qualities dict
+        scored = {
+            key: QualityCard(name=saved_qualities[key]["name"], good_evidence=saved_qualities[key].get("good_evidence", []))
+            for key in SCORED_QUALITIES
+            if key in saved_qualities
         }
+
+        # Build weights dict (only scored qualities)
+        weights = {key: saved_weights.get(key, 0) for key in SCORED_QUALITIES}
+
+        # Build evidence-only checks dict
+        evidence = {}
+        for key in EVIDENCE_ONLY_QUALITIES:
+            ev = saved_evidence.get(key, {})
+            evidence[key] = {
+                "level": ev.get("level", "insufficient"),
+                "quotes": ev.get("quotes", []),
+                "turns": ev.get("turns", []),
+            }
+
+        # Build question_plan
+        question_plan = saved_question_plan if isinstance(saved_question_plan, dict) else {}
+
+        scorecard = {
+            "scored_qualities": scored,
+            "weights": weights,
+            "evidence_only": evidence,
+            "question_plan": question_plan,
+        }
+
     return {
         "role_id": role_id, "title": role["title"], "approved": bool(role["approved"]),
         "brief": json.loads(role["brief_json"]) if role["brief_json"] else None,

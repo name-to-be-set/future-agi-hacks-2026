@@ -15,6 +15,11 @@
 <main class="page full">
   <h1>Employer intake</h1>
   <p>Upload pictures of your job notes (employer pictures only, never candidate photos).</p>
+  <label class="box" style="margin-bottom:1rem">
+    <input type="checkbox" id="random-data" style="margin-right:.5rem">
+    Fill with random data
+    <span class="hint">(Populates all fields with realistic test data and adds numbering to lists)</span>
+  </label>
   <form id="intake-form">
     <h2>Job details</h2>
     <div class="box-grid natural">
@@ -202,6 +207,92 @@
   startInput.addEventListener("input", showStartHint);
   flexBox.addEventListener("change", () => { startInput.disabled = flexBox.checked; showStartHint(); });
 
+  // ---- random-data fill switch ----
+  const randomDataCb = document.getElementById("random-data");
+  function fillRandomData() {
+    if (!confirm("This will overwrite all your intake data with realistic test data. Continue?")) return;
+    // Job title
+    document.querySelector('input[name="title"]').value = "Senior Software Engineer";
+    // Hours
+    document.querySelector('input[name="hours"]').value = "40 hours/week";
+    // Location/remote
+    document.querySelector('input[name="location"]').value = "Remote";
+    // Pay range
+    document.querySelector('input[name="pay_range"]').value = "$80,000 - $120,000";
+    // Start date - a date within the next year
+    const today = new Date();
+    const future = new Date(today.getFullYear() + 1, 2, 15); // March 15 next year
+    const iso = future.toISOString().split("T")[0];
+    document.querySelector('input[name="start_date"]').value = iso;
+    document.getElementById("start_flex").checked = false;
+    document.getElementById("start_date").disabled = false;
+    // Work description
+    document.querySelector('textarea[name="work_description"]').value = "We are building a distributed team and need an engineer who can deliver high-quality code quickly. You'll work on our core platform used by millions of users, writing services in TypeScript and Python.";
+    // Must-haves
+    document.querySelector('textarea[name="must_haves"]').value = "1. Experience with distributed systems\n2. Proficiency in TypeScript or Python\n3. Strong problem-solving skills\n4. Experience with SQL databases\n5. Ability to work in a remote team";
+    // Deal-breakers
+    document.querySelector('textarea[name="deal_breakers"]').value = "1. No remote work capability\n2. No experience with version control\n3. Inability to solve algorithmic problems";
+    // Success measures
+    document.querySelector('textarea[name="success_measures"]').value = "1. Code deployed to production within 30 days\n2. Bug fix turnaround under 48 hours\n3. Positive code review feedback\n4. Successful onboarding of new team members";
+    // Real task (optional)
+    document.querySelector('textarea[name="real_task"]').value = "A customer reports that a critical feature is failing intermittently during high traffic. The issue seems to occur only under load and the team needs to identify the root cause.";
+    // Seniority
+    const senioritySelect = document.querySelector('select[name="seniority"]');
+    senioritySelect.value = "junior";
+    // Scenario twist
+    document.querySelector('textarea[name="scenario_twist"]').value = "The client just moved the deadline up by two days.";
+    // Materials
+    document.querySelector('textarea[name="materials"]').value = "A short price list showing standard and premium service tiers.";
+    // Interview minutes
+    document.querySelector('input[name="interview_minutes"]').value = "45";
+    // Candidate QA
+    document.querySelector('input[name="candidate_qa"]').checked = true;
+    // Interview language
+    document.querySelector('input[name="interview_language"]').value = "English";
+    // Channel
+    const channelSelect = document.querySelector('select[name="channel"]');
+    channelSelect.value = "text";
+    // Physical requirement
+    document.querySelector('textarea[name="physical_requirement"]').value = "Lifts boxes up to 20 kg";
+    // Custom attributes - add two sample attributes
+    const customList = document.getElementById("custom-list");
+    // Remove existing custom boxes first (keep the default + button)
+    const existing = customList.querySelectorAll(".custom-box");
+    existing.forEach((box) => box.remove());
+    // Add two sample custom attributes
+    function addCustomAttr(name, value) {
+      const box = document.createElement("div");
+      box.className = "custom-box";
+      const inputName = document.createElement("input");
+      inputName.type = "text";
+      inputName.placeholder = "Attribute name";
+      inputName.value = name;
+      const textareaValue = document.createElement("textarea");
+      textareaValue.rows = 3;
+      textareaValue.placeholder = "Details";
+      textareaValue.value = value;
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.textContent = "×";
+      removeBtn.className = "remove-attr";
+      removeBtn.addEventListener("click", () => { box.remove(); });
+      box.append(inputName, textareaValue, removeBtn);
+      customList.appendChild(box);
+    }
+    addCustomAttr("Dress code", "Business casual");
+    addCustomAttr("Work from home", "2 days per week");
+    // Refresh the total weights
+    refreshTotal();
+    // Focus back on the form
+    form.focus();
+  }
+  randomDataCb.addEventListener("change", (e) => {
+    if (e.target.checked) {
+      fillRandomData();
+    }
+  });
+  // Auto-fill when the page loads if the checkbox is somehow pre-checked (should not happen, but safe)
+  if (randomDataCb.checked) fillRandomData();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const dateProblem = startDateProblem();
